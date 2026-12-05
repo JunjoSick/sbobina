@@ -90,6 +90,11 @@ data class IntakeState(
     val lastRun: Map<String, EngineChoice> = emptyMap(),
     /** Every transcript kept on the phone, newest first, including this session's. */
     val history: List<HistoryEntry> = emptyList(),
+    /**
+     * Swear words as said rather than masked, for engines that mask and can be told not to:
+     * Android's recognizer, and Azure behind OpenRouter's Microsoft models. On by default.
+     */
+    val showProfanity: Boolean = true,
 )
 
 fun transcriptKey(clip: SharedClip, engine: EngineChoice) = "${clip.uri}#${engine.id}"
@@ -166,6 +171,7 @@ class TranscriptionHub private constructor(private val application: Application)
     private val probe = ClipProbe(application)
     private val decoder = AudioDecoder(application)
     private val cloudStore = CloudSettingsStore(application)
+    private val transcriptPrefs = application.getSharedPreferences("transcripts", Context.MODE_PRIVATE)
     private var modelDownloadJob: Job? = null
     private val historyStore = HistoryStore(application)
     private val historyLock = Mutex()
@@ -194,6 +200,7 @@ class TranscriptionHub private constructor(private val application: Application)
 
     init {
         publishCloudSummary()
+        _state.update { it.copy(showProfanity = transcriptPrefs.getBoolean(PREF_SHOW_PROFANITY, true)) }
         scope.launch {
             val history = historyStore.load()
             _state.update { it.copy(history = (it.history + history).distinctBy { e -> e.id }) }
@@ -274,6 +281,12 @@ class TranscriptionHub private constructor(private val application: Application)
 
     fun selectEngine(choice: EngineChoice) {
         _state.update { it.copy(engine = choice) }
+    }
+
+    /** Applies to transcriptions started from now on; finished ones keep the text they got. */
+    fun setShowProfanity(show: Boolean) {
+        transcriptPrefs.edit().putBoolean(PREF_SHOW_PROFANITY, show).apply()
+        _state.update { it.copy(showProfanity = show) }
     }
 
     /**
@@ -486,14 +499,15 @@ class TranscriptionHub private constructor(private val application: Application)
     /** A fresh engine for [choice], plus a line saying how it is set up, for the result. */
     private fun createEngine(choice: EngineChoice): Pair<TranscriptionEngine, String> {
         val app = application
+        val showProfanity = _state.value.showProfanity
         return when (choice) {
             EngineChoice.ANDROID_SR ->
-                AndroidSpeechEngine(app, feedSpeed) to "fed at ${feedSpeed}× real time"
+                AndroidSpeechEngine(app, feedSpeed, maskProfanity = !showProfanity) to "fed at ${feedSpeed}× real time"
             EngineChoice.WHISPER_Q8 ->
                 WhisperEngine(app, Models.WHISPER_TURBO_Q8, choice.id, whisperThreads) to whisperSettings()
             EngineChoice.CLOUD -> {
                 val settings = cloudStore.load()
-                CloudEngine(settings) to "${settings.provider.label}, ${settings.model}"
+                CloudEngine(settings, showProfanity) to "${settings.provider.label}, ${settings.model}"
             }
         }
     }
@@ -625,6 +639,7 @@ class TranscriptionHub private constructor(private val application: Application)
         const val DEFAULT_FEED_SPEED = 2.0
 
         private const val TAG = "Transcription"
+        private const val PREF_SHOW_PROFANITY = "show_profanity"
         private val UNSAFE_FILENAME_CHARS = Regex("[^A-Za-z0-9._-]")
     }
 }

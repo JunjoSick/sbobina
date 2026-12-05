@@ -23,6 +23,8 @@ class IntakeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectEngine(choice: EngineChoice) = hub.selectEngine(choice)
 
+    fun setShowProfanity(show: Boolean) = hub.setShowProfanity(show)
+
     fun saveCloudSettings(provider: CloudProvider, model: String, apiKey: String?) =
         hub.saveCloudSettings(provider, model, apiKey)
 

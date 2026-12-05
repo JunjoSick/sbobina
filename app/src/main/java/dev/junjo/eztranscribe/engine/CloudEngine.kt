@@ -72,8 +72,15 @@ class CloudCheckException(message: String) : Exception(message)
 /**
  * The paid, online option. It runs only when asked for, per note: the audio is other people's
  * voices, and it leaves the phone. Sends 16 kHz mono WAV and asks for Italian.
+ *
+ * [showProfanity] reaches only services that censor and can be told not to: Azure, which serves
+ * OpenRouter's Microsoft models (MAI-Transcribe) and replaces swear words with asterisks unless
+ * asked otherwise. OpenAI, Groq and Mistral take no such setting.
  */
-class CloudEngine(private val settings: CloudSettings) : TranscriptionEngine {
+class CloudEngine(
+    private val settings: CloudSettings,
+    private val showProfanity: Boolean,
+) : TranscriptionEngine {
 
     override val id = "cloud"
 
@@ -144,6 +151,7 @@ class CloudEngine(private val settings: CloudSettings) : TranscriptionEngine {
                 .put("model", settings.model)
                 .put("language", LANGUAGE)
                 .put("input_audio", JSONObject().put("data", Base64.encodeToString(wav, Base64.NO_WRAP)).put("format", "wav"))
+                .put("provider", JSONObject().put("options", openRouterProviderOptions(showProfanity)))
             json.toString().toByteArray(Charsets.UTF_8) to "application/json"
         } else {
             val body = Multipart.build(
@@ -161,6 +169,15 @@ class CloudEngine(private val settings: CloudSettings) : TranscriptionEngine {
         // Providers process a few minutes of audio in seconds, but allow for a slow queue.
         private const val READ_TIMEOUT_MS = 180_000
         private const val UPLOAD_CHUNK = 64 * 1024
+
+        /**
+         * OpenRouter forwards `provider.options.<slug>` only to the provider that serves the request,
+         * under that provider's own field names, so options for a provider a model does not use cost
+         * nothing. Azure (slug `azure`) reads `profanityFilterMode` from its transcription
+         * definition: `None`, `Masked` (asterisks, Azure's default), `Removed` or `Tags`.
+         */
+        internal fun openRouterProviderOptions(showProfanity: Boolean): JSONObject =
+            JSONObject().put("azure", JSONObject().put("profanityFilterMode", if (showProfanity) "None" else "Masked"))
 
         /**
          * The transcription models [key] can use, suggested one first. Asking with the key also

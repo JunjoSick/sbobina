@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -54,6 +55,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -96,6 +98,7 @@ fun IntakeScreen(
     onPlay: (SharedClip) -> Unit,
     onStop: () -> Unit,
     onTranscribe: (SharedClip, EngineChoice) -> Unit,
+    onShowProfanityChange: (Boolean) -> Unit,
     cloudActions: CloudActions,
     historyActions: HistoryActions,
     modifier: Modifier = Modifier,
@@ -126,6 +129,7 @@ fun IntakeScreen(
         SettingsSheet(
             state = state,
             cloud = cloudActions,
+            onShowProfanityChange = onShowProfanityChange,
             onDismiss = { showSettings = false },
         )
     }
@@ -690,15 +694,17 @@ private val IntakeState.cloudProvider: CloudProvider?
     get() = cloud?.takeIf { it.hasKey }?.provider
 
 /**
- * The cloud's key and model; the engine itself is chosen on each note. There is no provider to
- * pick: the key says which service it belongs to, and then lists the models it can use. The key
- * is write-only here: once saved it is only ever replaced or removed, never shown.
+ * How transcripts are written, then the cloud's key and model; the engine itself is chosen on each
+ * note. There is no provider to pick: the key says which service it belongs to, and then lists the
+ * models it can use. The key is write-only here: once saved it is only ever replaced or removed,
+ * never shown.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SettingsSheet(
     state: IntakeState,
     cloud: CloudActions,
+    onShowProfanityChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val saved = state.cloud?.takeIf { it.hasKey }
@@ -715,6 +721,28 @@ private fun SettingsSheet(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp).navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            Text("Transcripts", style = MaterialTheme.typography.titleLarge)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .toggleable(value = state.showProfanity, role = Role.Switch, onValueChange = onShowProfanityChange)
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("Show swear words", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Off, Android's recognizer and Microsoft's cloud models replace them with asterisks. " +
+                            "Whisper and the other cloud services have no such setting. Applies to new transcriptions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = state.showProfanity, onCheckedChange = null)
+            }
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+
             Text("Cloud", style = MaterialTheme.typography.titleLarge)
             Text(
                 "Used only when you choose it, and only after you confirm each note. The audio leaves the phone.",

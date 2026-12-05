@@ -282,8 +282,8 @@ an unrelated phrase. Whisper q8 kept the meaning throughout, spelled names far b
 punctuated properly. Its errors were single words in slang and dialect. Four notes is a small
 sample; phase 5's bench is the real measure.
 
-android-sr also masked swear words by default ("c\*\*\*\*"). It now sets
-`EXTRA_MASK_OFFENSIVE_WORDS = false`.
+android-sr also masked swear words by default ("c\*\*\*\*"). *Show swear words* in Settings (on by
+default) now sets `EXTRA_MASK_OFFENSIVE_WORDS` (see Swear words).
 
 ### Silence
 
@@ -340,6 +340,21 @@ The cloud is never automatic: it runs only when chosen, and asks *Send to the cl
 note. The API key is typed in Settings, encrypted with an AES-GCM key held in the Android Keystore
 (`KeyVault`), and never shown again. Checked without a key: the consent dialog, then a clear error.
 **Not checked with a real key yet.**
+
+## Swear words
+
+*Show swear words*, at the top of Settings, is on by default and applies to transcriptions started
+after it changes. It reaches the engines that censor and can be told not to:
+
+- **Android's recognizer:** `EXTRA_MASK_OFFENSIVE_WORDS` is the switch inverted.
+- **OpenRouter's Microsoft models** (`microsoft/mai-transcribe-2.5` and the rest): OpenRouter
+  serves them only through Azure, whose transcription API masks with asterisks unless its
+  definition says `profanityFilterMode: None`. Every OpenRouter request carries
+  `provider.options.azure.profanityFilterMode` (`None` or `Masked`); OpenRouter forwards a
+  provider's options only to that provider, so other models never see it.
+
+Whisper, OpenAI, Groq and Mistral have no such setting, so the switch does not change them, and the
+app never masks anything itself. **Not checked with a real key yet.**
 
 ## History
 

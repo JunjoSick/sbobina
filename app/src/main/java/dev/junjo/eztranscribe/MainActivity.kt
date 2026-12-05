@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
                         askForNotificationsOnce()
                         viewModel.transcribe(clip, engine)
                     },
+                    onShowProfanityChange = viewModel::setShowProfanity,
                     cloudActions = CloudActions(
                         find = viewModel::findCloudModels,
                         save = viewModel::saveCloudSettings,

@@ -45,6 +45,8 @@ class AndroidSpeechEngine(
      * live-audio recognizer: fed much faster than it can listen, it skips speech without an error.
      */
     private val feedSpeed: Double,
+    /** Android masks swear words by default ("c****"); false asks for them as said. */
+    private val maskProfanity: Boolean,
 ) : TranscriptionEngine {
 
     override val id = "android-sr"
@@ -349,8 +351,7 @@ class AndroidSpeechEngine(
                 putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
                 // Punctuation and capitalisation, the plan's expected weak spot for this engine.
                 putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
-                // Android masks swear words by default ("c****"); a transcript should say what was said.
-                putExtra(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
+                putExtra(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, maskProfanity)
             }
         }
 
