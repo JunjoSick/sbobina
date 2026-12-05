@@ -19,10 +19,12 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
-
+      # The runner image already carries the SDK and its command-line tools.
       - name: Install the SDK platform, NDK and CMake the build pins
-        run: sdkmanager --install "platforms;android-37" "ndk;30.0.16248370" "cmake;3.31.6"
+        run: |
+          sdkmanager=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install "platforms;android-37" "ndk;30.0.16248370" "cmake;3.31.6"
 
       - uses: gradle/actions/setup-gradle@v4
 
