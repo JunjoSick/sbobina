@@ -20,6 +20,12 @@ To install and get updates, add the app in [Obtainium](https://github.com/ImranR
 offers each new one. Android 13 or later, arm64 only; Whisper's model (874 MB) downloads on first
 use.
 
+**0.7.0 changed the signing key.** Up to 0.6.0, releases were signed with the debug key of the PC
+that built them; from 0.7.0 they are signed on GitHub with Sbobina's own release key. Android will
+not update across a key change, so moving from 0.6.0 to 0.7.0 means uninstalling first, which
+deletes the transcript history, the downloaded models and the cloud key. Later versions update in
+place.
+
 ## Next
 
 - Tidy up the interface.
@@ -60,6 +66,30 @@ settled the choice of engine.
 - whisper.cpp v1.9.5, vendored in `third_party/whisper.cpp`
 - Models are not in the repository. The app downloads them on first use; for development they can
   be fetched into `models/` (git-ignored) and pushed to the phone. See Phase 4.
+
+## Releases
+
+Releases are built on GitHub, not on a PC. Bump `versionCode` and `versionName` in
+`app/build.gradle.kts`, add `.github/release-notes/vX.Y.Z.md`, merge, then push the tag:
+
+```bash
+git tag v0.7.0 && git push origin v0.7.0
+```
+
+`.github/workflows/release.yml` checks that the tag matches `versionName`, runs the unit tests,
+builds the release APK signed with the key in the repository's secrets, checks the signer, and
+publishes `sbobina-X.Y.Z.apk` as a GitHub release, where Obtainium finds it.
+
+- Secrets: `SBOBINA_KEYSTORE_BASE64` (the PKCS12 keystore, Base64) and
+  `SBOBINA_KEYSTORE_PASSWORD`. The key's alias is `sbobina`, and its password is the keystore's.
+- Key: EC P-256, `CN=Giovanni Bozzi, O=Sbobina, C=IT`, certificate SHA-256
+  `02:20:EE:36:C3:37:83:65:3B:D6:AE:BE:E2:F8:8B:AE:D7:D7:7D:1D:F7:39:C1:1D:73:A6:C5:12:03:2B:F6:F9`.
+  Losing the keystore means no more in-place updates, so a copy is kept outside GitHub.
+- A release build on a PC without the keystore falls back to the debug key: it runs, but it cannot
+  update an installed release, so never publish one.
+
+`.github/workflows/build.yml` runs the unit tests and builds the debug APK on every pull request,
+which checks a change without a PC.
 
 ## Build and install
 

@@ -15,8 +15,8 @@ android {
         // Held one behind compileSdk: the app opts in to 37's runtime behaviour
         // only once there is something on a device to test it against.
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.7.0"
 
         ndk {
             // whisper.cpp is built for 64-bit ARM only: the target phone, and every phone fast
@@ -32,13 +32,27 @@ android {
         }
     }
 
+    // Releases are built and signed on GitHub Actions (.github/workflows/release.yml), which puts
+    // the release keystore at SBOBINA_KEYSTORE. Up to 0.6.0 they were signed with the debug key of
+    // the PC that built them; 0.7.0 changed signer, so it had to be installed fresh once.
+    val releaseKeystore = System.getenv("SBOBINA_KEYSTORE")?.let { file(it) }?.takeIf { it.isFile }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("SBOBINA_KEYSTORE_PASSWORD")
+                keyAlias = "sbobina"
+                keyPassword = System.getenv("SBOBINA_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with this machine's debug key on purpose: the copy already on the phone was
-            // signed with it, so GitHub releases (installed through Obtainium) update it in place.
-            // A build from another machine gets that machine's key and installs as a separate signer.
-            signingConfig = signingConfigs.getByName("debug")
+            // Without the release keystore, a local release build falls back to the debug key. It
+            // runs, but it cannot update a copy installed from GitHub: never publish one.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
