@@ -1,6 +1,8 @@
-# Publishes a release when a tag such as v0.7.0 is pushed: builds the release APK, signs it with
-# the key in the repository's secrets, checks the signer, and attaches the APK to a GitHub release,
-# where Obtainium finds it.
+# Publishes a release: builds the release APK, signs it with the key in the repository's secrets,
+# checks the signer, and attaches the APK to a GitHub release, where Obtainium finds it.
+#
+# Two ways to start it: push a tag such as v0.7.0, or, from a phone, Actions > Release > Run
+# workflow on main, which tags the commit with versionName itself.
 #
 # Secrets: SBOBINA_KEYSTORE_BASE64 (the PKCS12 keystore, Base64) and SBOBINA_KEYSTORE_PASSWORD.
 # The key's alias is "sbobina", and its password is the keystore's.
@@ -9,6 +11,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -36,8 +39,17 @@ jobs:
       - name: The tag must match versionName
         run: |
           version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, versionName $version"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "$GITHUB_REF" = refs/heads/main || { echo "run it on main, not $GITHUB_REF_NAME"; exit 1; }
+            if [ -n "$(git ls-remote --tags origin "refs/tags/v$version")" ]; then
+              echo "v$version is already released: bump versionCode and versionName first"; exit 1
+            fi
+          else
+            test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, versionName $version"; exit 1; }
+          fi
+          test -f ".github/release-notes/v$version.md" || { echo "missing .github/release-notes/v$version.md"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
 
       - name: Unpack the release keystore
         env:
@@ -64,8 +76,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "sbobina-$VERSION.apk" \
-            --title "Sbobina $VERSION" --notes-file .github/release-notes/$GITHUB_REF_NAME.md
+          # When started by hand, this also creates the tag, on the commit that was built.
+          gh release create "$TAG" "sbobina-$VERSION.apk" --target "$GITHUB_SHA" \
+            --title "Sbobina $VERSION" --notes-file ".github/release-notes/$TAG.md"
 
       - name: Remove the keystore
         if: always()

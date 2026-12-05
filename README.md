@@ -70,7 +70,9 @@ settled the choice of engine.
 ## Releases
 
 Releases are built on GitHub, not on a PC. Bump `versionCode` and `versionName` in
-`app/build.gradle.kts`, add `.github/release-notes/vX.Y.Z.md`, merge, then push the tag:
+`app/build.gradle.kts`, add `.github/release-notes/vX.Y.Z.md` and merge. Then either open
+*Actions → Release → Run workflow* on `main` (works from a phone's browser; it creates the tag
+itself), or push the tag:
 
 ```bash
 git tag v0.7.0 && git push origin v0.7.0
