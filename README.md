@@ -83,7 +83,7 @@ publishes `sbobina-X.Y.Z.apk` as a GitHub release, where Obtainium finds it.
 - Secrets: `SBOBINA_KEYSTORE_BASE64` (the PKCS12 keystore, Base64) and
   `SBOBINA_KEYSTORE_PASSWORD`. The key's alias is `sbobina`, and its password is the keystore's.
 - Key: EC P-256, `CN=Giovanni Bozzi, O=Sbobina, C=IT`, certificate SHA-256
-  `02:20:EE:36:C3:37:83:65:3B:D6:AE:BE:E2:F8:8B:AE:D7:D7:7D:1D:F7:39:C1:1D:73:A6:C5:12:03:2B:F6:F9`.
+  `5C:D0:2F:C0:94:32:EB:50:DB:EE:68:DE:0D:12:6B:F7:EB:7F:ED:24:24:6A:9A:0C:10:B5:7B:ED:C5:4E:67:1F`.
   Losing the keystore means no more in-place updates, so a copy is kept outside GitHub.
 - A release build on a PC without the keystore falls back to the debug key: it runs, but it cannot
   update an installed release, so never publish one.
