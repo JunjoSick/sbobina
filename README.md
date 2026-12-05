@@ -20,6 +20,12 @@ To install and get updates, add the app in [Obtainium](https://github.com/ImranR
 offers each new one. Android 13 or later, arm64 only; Whisper's model (874 MB) downloads on first
 use.
 
+**0.7.0 changed the signing key.** Up to 0.6.0, releases were signed with the debug key of the PC
+that built them; from 0.7.0 they are signed on GitHub with Sbobina's own release key. Android will
+not update across a key change, so moving from 0.6.0 to 0.7.0 means uninstalling first, which
+deletes the transcript history, the downloaded models and the cloud key. Later versions update in
+place.
+
 ## Next
 
 - Tidy up the interface.
@@ -60,6 +66,30 @@ settled the choice of engine.
 - whisper.cpp v1.9.5, vendored in `third_party/whisper.cpp`
 - Models are not in the repository. The app downloads them on first use; for development they can
   be fetched into `models/` (git-ignored) and pushed to the phone. See Phase 4.
+
+## Releases
+
+Releases are built on GitHub, not on a PC. Bump `versionCode` and `versionName` in
+`app/build.gradle.kts`, add `.github/release-notes/vX.Y.Z.md`, merge, then push the tag:
+
+```bash
+git tag v0.7.0 && git push origin v0.7.0
+```
+
+`.github/workflows/release.yml` checks that the tag matches `versionName`, runs the unit tests,
+builds the release APK signed with the key in the repository's secrets, checks the signer, and
+publishes `sbobina-X.Y.Z.apk` as a GitHub release, where Obtainium finds it.
+
+- Secrets: `SBOBINA_KEYSTORE_BASE64` (the PKCS12 keystore, Base64) and
+  `SBOBINA_KEYSTORE_PASSWORD`. The key's alias is `sbobina`, and its password is the keystore's.
+- Key: EC P-256, `CN=Giovanni Bozzi, O=Sbobina, C=IT`, certificate SHA-256
+  `5C:D0:2F:C0:94:32:EB:50:DB:EE:68:DE:0D:12:6B:F7:EB:7F:ED:24:24:6A:9A:0C:10:B5:7B:ED:C5:4E:67:1F`.
+  Losing the keystore means no more in-place updates, so a copy is kept outside GitHub.
+- A release build on a PC without the keystore falls back to the debug key: it runs, but it cannot
+  update an installed release, so never publish one.
+
+`.github/workflows/build.yml` runs the unit tests and builds the debug APK on every pull request,
+which checks a change without a PC.
 
 ## Build and install
 
@@ -282,8 +312,8 @@ an unrelated phrase. Whisper q8 kept the meaning throughout, spelled names far b
 punctuated properly. Its errors were single words in slang and dialect. Four notes is a small
 sample; phase 5's bench is the real measure.
 
-android-sr also masked swear words by default ("c\*\*\*\*"). It now sets
-`EXTRA_MASK_OFFENSIVE_WORDS = false`.
+android-sr also masked swear words by default ("c\*\*\*\*"). *Show swear words* in Settings (on by
+default) now sets `EXTRA_MASK_OFFENSIVE_WORDS` (see Swear words).
 
 ### Silence
 
@@ -340,6 +370,21 @@ The cloud is never automatic: it runs only when chosen, and asks *Send to the cl
 note. The API key is typed in Settings, encrypted with an AES-GCM key held in the Android Keystore
 (`KeyVault`), and never shown again. Checked without a key: the consent dialog, then a clear error.
 **Not checked with a real key yet.**
+
+## Swear words
+
+*Show swear words*, at the top of Settings, is on by default and applies to transcriptions started
+after it changes. It reaches the engines that censor and can be told not to:
+
+- **Android's recognizer:** `EXTRA_MASK_OFFENSIVE_WORDS` is the switch inverted.
+- **OpenRouter's Microsoft models** (`microsoft/mai-transcribe-2.5` and the rest): OpenRouter
+  serves them only through Azure, whose transcription API masks with asterisks unless its
+  definition says `profanityFilterMode: None`. Every OpenRouter request carries
+  `provider.options.azure.profanityFilterMode` (`None` or `Masked`); OpenRouter forwards a
+  provider's options only to that provider, so other models never see it.
+
+Whisper, OpenAI, Groq and Mistral have no such setting, so the switch does not change them, and the
+app never masks anything itself. **Not checked with a real key yet.**
 
 ## History
 
