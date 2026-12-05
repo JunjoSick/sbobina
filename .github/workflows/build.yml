@@ -30,8 +30,10 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests and debug APK
-        run: bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      # The release build too, signed here with the debug key, so a release-only failure shows up
+      # on the pull request rather than when publishing.
+      - name: Unit tests, debug and release APKs
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 
       - uses: actions/upload-artifact@v4
         if: always()

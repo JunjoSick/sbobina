@@ -62,7 +62,7 @@ jobs:
       - name: Tests and release APK
         env:
           SBOBINA_KEYSTORE_PASSWORD: ${{ secrets.SBOBINA_KEYSTORE_PASSWORD }}
-        run: bash ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+        run: bash ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
 
       - name: Check it carries the release key
         run: |
