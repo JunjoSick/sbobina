@@ -80,6 +80,7 @@ class CloudCheckException(message: String) : Exception(message)
 class CloudEngine(
     private val settings: CloudSettings,
     private val showProfanity: Boolean,
+    private val language: TranscriptionLanguage = TranscriptionLanguage.DEFAULT,
 ) : TranscriptionEngine {
 
     override val id = "cloud"
@@ -149,21 +150,25 @@ class CloudEngine(
         if (settings.provider == CloudProvider.OPENROUTER) {
             val json = JSONObject()
                 .put("model", settings.model)
-                .put("language", LANGUAGE)
+                .apply { if (!language.isAuto) put("language", language.code) }
                 .put("input_audio", JSONObject().put("data", Base64.encodeToString(wav, Base64.NO_WRAP)).put("format", "wav"))
                 .put("provider", JSONObject().put("options", openRouterProviderOptions(showProfanity)))
             json.toString().toByteArray(Charsets.UTF_8) to "application/json"
         } else {
+            val fields = buildList {
+                add("model" to settings.model)
+                if (!language.isAuto) add("language" to language.code)
+                add("response_format" to "json")
+            }
             val body = Multipart.build(
                 boundary = "transcribe-${System.nanoTime()}",
-                fields = listOf("model" to settings.model, "language" to LANGUAGE, "response_format" to "json"),
+                fields = fields,
                 file = Multipart.File(field = "file", name = "note.wav", contentType = "audio/wav", bytes = wav),
             )
             body.bytes to body.contentType
         }
 
     companion object {
-        private const val LANGUAGE = "it"
         private const val APP_TITLE = "Sbobina"
         private const val CONNECT_TIMEOUT_MS = 15_000
         // Providers process a few minutes of audio in seconds, but allow for a slow queue.

@@ -1,29 +1,25 @@
 package dev.junjo.eztranscribe.engine
 
 import android.content.Context
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * whisper.cpp large-v3-turbo on the CPU, at the quantization [model] carries. Italian is forced,
- * a short punctuated Italian prompt steers punctuation, and Silero voice detection runs first, so
- * silence never reaches the decoder, where Whisper is known to invent text.
+ * whisper.cpp large-v3-turbo on the CPU, at the quantization [model] carries. Uses [language]
+ * (or `"auto"` for automatic detection), a short punctuated Italian prompt when transcribing
+ * Italian, and Silero voice detection first, so silence never reaches the decoder, where Whisper
+ * is known to invent text.
  */
 class WhisperEngine(
     context: Context,
     private val model: ModelFile,
     override val id: String,
     private val threads: Int,
+    private val language: TranscriptionLanguage = TranscriptionLanguage.DEFAULT,
 ) : TranscriptionEngine {
 
     private val store = ModelStore(context)
@@ -34,7 +30,7 @@ class WhisperEngine(
         val modelFile = store.ensure(model, onProgress).also { this.modelFile = it }
         vadFile = store.ensure(Models.SILERO_VAD, onProgress)
         onProgress(PrepareProgress("Loading the ${model.label}", null))
-        WhisperModelCache.withModel(modelFile) { }
+        LocalModelCache.withWhisper(modelFile) { }
     }
 
     override suspend fun transcribe(
@@ -45,7 +41,7 @@ class WhisperEngine(
         require(sampleRate == SAMPLE_RATE) { "Whisper takes $SAMPLE_RATE Hz audio, got $sampleRate Hz" }
         val modelFile = checkNotNull(modelFile) { "prepare() must run before transcribe()" }
         val started = System.nanoTime()
-        return WhisperModelCache.withModel(modelFile) { handle ->
+        return LocalModelCache.withWhisper(modelFile) { handle ->
             run(handle, pcm, onProgress)
         }.copy(wallMs = (System.nanoTime() - started) / 1_000_000)
     }
@@ -78,8 +74,9 @@ class WhisperEngine(
                 WhisperNative.requestAbort(handle)
             }
         }
+        val prompt = if (language == TranscriptionLanguage.ITALIAN) INITIAL_PROMPT else null
         val result = withContext(Dispatchers.IO) {
-            WhisperNative.transcribe(handle, pcm, threads, LANGUAGE, INITIAL_PROMPT, vadFile?.path, listener)
+            WhisperNative.transcribe(handle, pcm, threads, language.code, prompt, vadFile?.path, listener)
         }
         watcher.cancel()
         when (result) {
@@ -115,7 +112,6 @@ class WhisperEngine(
 
     companion object {
         const val SAMPLE_RATE = 16_000
-        private const val LANGUAGE = "it"
 
         /** Whether [model] and the voice-detection model are on the phone and verified. */
         fun isReady(context: Context, model: ModelFile): Boolean =
@@ -127,50 +123,5 @@ class WhisperEngine(
          */
         private const val INITIAL_PROMPT =
             "Allora, ti spiego in breve: oggi pomeriggio sono fuori, ma stasera ti richiamo."
-    }
-}
-
-/**
- * Holds one loaded Whisper model between transcriptions and frees it after [IDLE_MS] unused.
- * Loading 600 to 900 MB takes seconds, so back-to-back notes should not pay it twice; holding it
- * forever would keep that memory from everything else on the phone. One model at a time, so
- * switching between q5 and q8 never holds both.
- */
-internal object WhisperModelCache {
-
-    private const val IDLE_MS = 3 * 60_000L
-
-    private class Loaded(val path: String, val handle: Long)
-
-    private val mutex = Mutex()
-    private var loaded: Loaded? = null
-    private var releaseJob: Job? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    /** Runs [block] with the model at [file] loaded, loading it first when needed. One caller at a time. */
-    suspend fun <T> withModel(file: File, block: suspend (handle: Long) -> T): T = mutex.withLock {
-        releaseJob?.cancel()
-        try {
-            block(handleFor(file))
-        } finally {
-            releaseJob = scope.launch {
-                delay(IDLE_MS)
-                mutex.withLock { unload() }
-            }
-        }
-    }
-
-    private suspend fun handleFor(file: File): Long {
-        loaded?.takeIf { it.path == file.path }?.let { return it.handle }
-        unload()
-        val handle = withContext(Dispatchers.IO) { WhisperNative.load(file.path) }
-        if (handle == 0L) throw EngineUnavailableException("could not load ${file.name}; it may be damaged")
-        loaded = Loaded(file.path, handle)
-        return handle
-    }
-
-    private fun unload() {
-        loaded?.let { WhisperNative.free(it.handle) }
-        loaded = null
     }
 }

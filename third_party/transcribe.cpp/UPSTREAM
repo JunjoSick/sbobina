@@ -1,0 +1,9 @@
+repo: https://github.com/handy-computer/transcribe.cpp
+version: 0.6.0
+commit: fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+license: MIT
+
+Trimmed to build sources only (CMakeLists.txt, LICENSE, THIRD-PARTY-LICENSES.md,
+cmake/, ggml/, include/, src/). Local subproject edits:
+- src/CMakeLists.txt: use PROJECT_SOURCE_DIR instead of CMAKE_SOURCE_DIR for include/
+- CMakeLists.txt: guard CMAKE_RUNTIME_OUTPUT_DIRECTORY to top-level builds only

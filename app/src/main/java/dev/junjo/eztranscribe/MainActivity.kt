@@ -42,6 +42,9 @@ class MainActivity : ComponentActivity() {
                         askForNotificationsOnce()
                         viewModel.transcribe(clip, engine)
                     },
+                    onLocalEngineChange = viewModel::setLocalEngine,
+                    onLanguageChange = viewModel::setLanguage,
+                    onCleanTranscriptsChange = viewModel::setCleanTranscripts,
                     onShowProfanityChange = viewModel::setShowProfanity,
                     cloudActions = CloudActions(
                         find = viewModel::findCloudModels,

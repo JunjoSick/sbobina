@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "eztranscribe"
-include(":app")
+include(":app", ":transcribe-native")

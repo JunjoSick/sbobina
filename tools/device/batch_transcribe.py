@@ -3,7 +3,7 @@ each against its ground truth.
 
 Usage: python batch_transcribe.py <clip on device> <ground truth .txt> <out dir> <audio s> <run>...
 where each <run> is an engine id with optional settings, for example:
-    android-sr:speed=2   whisper-q8:threads=6   cloud
+    android-sr:speed=2   whisper-q8:threads=6   cohere2-nano:threads=6,lang=it,style=clean   cohere2-2b:threads=6
 """
 import base64
 import re
@@ -57,6 +57,10 @@ def run_once(clip, ref, out_dir, audio_s, engine, settings):
         extras += f" --ef {EXTRA}FEED_SPEED {settings['speed']}"
     if "threads" in settings:
         extras += f" --ei {EXTRA}THREADS {settings['threads']}"
+    if "lang" in settings:
+        extras += f" --es {EXTRA}LANGUAGE {settings['lang']}"
+    if "style" in settings:
+        extras += f" --es {EXTRA}STYLE {settings['style']}"
 
     shell("logcat -c")
     shell(f"am force-stop {PKG}")
@@ -75,9 +79,9 @@ def run_once(clip, ref, out_dir, audio_s, engine, settings):
         return {"run": f"{engine} {settings}", "failure": failure, "wall_s": round(wall, 1)}
     done = shell("logcat -d -s Transcription:I ; true").strip().splitlines()
     summary = done[-1].split("done ", 1)[-1] if done else "(no result line in the log)"
-    # whisper.cpp's own breakdown (encoder, decoder, per-run totals), when the engine is Whisper.
-    timings = [line.split(": ", 1)[-1].strip() for line in shell("logcat -d -s whisper.cpp ; true").splitlines()
-               if " time = " in line or "system_info" in line or "CPU :" in line]
+    # Native engine timing breakdowns (encoder, decoder, per-run totals) for Whisper and Cohere 2.
+    timings = [line.split(": ", 1)[-1].strip() for line in shell("logcat -d -s whisper.cpp transcribe.cpp ; true").splitlines()
+               if " time = " in line or "system_info" in line or "CPU :" in line or "weights memory-mapped" in line]
 
     stem = re.sub(r"[^A-Za-z0-9._-]", "_", clip.rsplit(".", 1)[0])
     transcript = latest_transcript()

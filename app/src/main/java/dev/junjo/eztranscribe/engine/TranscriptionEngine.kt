@@ -44,12 +44,20 @@ data class TranscriptionProgress(
     val partialText: String?,
 )
 
+data class WordTimestamp(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long,
+)
+
 data class TranscriptionResult(
     val text: String,
     val wallMs: Long,
     /** Mean token log-probability, for the cloud-escalation check. Null when an engine has none. */
     val avgLogProb: Float?,
     val noSpeechProb: Float?,
+    /** Word-level timestamps at 10 ms resolution when the engine provides them (Cohere 2). */
+    val words: List<WordTimestamp> = emptyList(),
 )
 
 /** The engine cannot run on this phone right now, for a reason a person can act on. */

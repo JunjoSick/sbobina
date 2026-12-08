@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import dev.junjo.eztranscribe.engine.CloudProvider
+import dev.junjo.eztranscribe.engine.TranscriptionLanguage
 import dev.junjo.eztranscribe.share.SharedClip
 import kotlinx.coroutines.flow.StateFlow
 
@@ -22,6 +23,12 @@ class IntakeViewModel(application: Application) : AndroidViewModel(application) 
     fun decode(clip: SharedClip) = hub.decode(clip)
 
     fun selectEngine(choice: EngineChoice) = hub.selectEngine(choice)
+
+    fun setLocalEngine(choice: EngineChoice) = hub.setLocalEngine(choice)
+
+    fun setLanguage(language: TranscriptionLanguage) = hub.setLanguage(language)
+
+    fun setCleanTranscripts(clean: Boolean) = hub.setCleanTranscripts(clean)
 
     fun setShowProfanity(show: Boolean) = hub.setShowProfanity(show)
 

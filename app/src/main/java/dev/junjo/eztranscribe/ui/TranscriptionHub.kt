@@ -20,10 +20,12 @@ import dev.junjo.eztranscribe.engine.CloudEngine
 import dev.junjo.eztranscribe.engine.CloudModel
 import dev.junjo.eztranscribe.engine.CloudProvider
 import dev.junjo.eztranscribe.engine.CloudSettingsStore
+import dev.junjo.eztranscribe.engine.CohereEngine
 import dev.junjo.eztranscribe.engine.ModelFile
 import dev.junjo.eztranscribe.engine.ModelStore
 import dev.junjo.eztranscribe.engine.Models
 import dev.junjo.eztranscribe.engine.TranscriptionEngine
+import dev.junjo.eztranscribe.engine.TranscriptionLanguage
 import dev.junjo.eztranscribe.engine.WhisperEngine
 import dev.junjo.eztranscribe.history.HistoryEntry
 import dev.junjo.eztranscribe.history.HistoryStore
@@ -50,18 +52,40 @@ import java.util.UUID
 import kotlin.math.roundToInt
 
 /**
- * The engines a note can be transcribed with. Whisper q8 is "Local": on real notes it matched
- * android-sr's speed and kept the meaning where android-sr did not. Android's recognizer is the
- * fallback, both automatic (when Whisper cannot run) and on request.
+ * The engines a note can be transcribed with. Whisper q8 and Cohere Transcribe 2 (Nano and 2B)
+ * run locally on the phone; whichever one is picked in Settings backs the primary "Local" button,
+ * and every engine stays reachable from a note's overflow menu for side-by-side comparison.
+ * Android's recognizer is the fallback, both automatic (when a local model cannot run) and on
+ * request.
  */
-enum class EngineChoice(val id: String, val whisperModel: ModelFile?, val label: String) {
-    WHISPER_Q8("whisper-q8", Models.WHISPER_TURBO_Q8, "Whisper"),
-    CLOUD("cloud", null, "Cloud"),
-    ANDROID_SR("android-sr", null, "Android's recognizer"),
+enum class EngineChoice(
+    val id: String,
+    val localModel: ModelFile?,
+    val needsVad: Boolean,
+    val label: String,
+    val subtitle: String,
+) {
+    WHISPER_Q8("whisper-q8", Models.WHISPER_TURBO_Q8, needsVad = true, label = "Whisper", subtitle = "large-v3-turbo · 874 MB"),
+    COHERE2_NANO("cohere2-nano", Models.COHERE2_NANO_Q8, needsVad = false, label = "Cohere 2 Nano", subtitle = "456M · 528 MB · 10 ms word timing"),
+    COHERE2_2B("cohere2-2b", Models.COHERE2_2B_Q8, needsVad = false, label = "Cohere 2 (2B)", subtitle = "2.1B · 2.35 GB · 10 ms word timing"),
+    CLOUD("cloud", null, needsVad = false, label = "Cloud", subtitle = ""),
+    ANDROID_SR("android-sr", null, needsVad = false, label = "Android's recognizer", subtitle = ""),
+    ;
+
+    val isLocalModel: Boolean get() = localModel != null
+
+    companion object {
+        val LOCAL_MODELS = listOf(WHISPER_Q8, COHERE2_NANO, COHERE2_2B)
+    }
 }
 
-/** A Whisper model fetched in the background while android-sr covers for it. */
-data class ModelDownload(val activity: String, val fraction: Float?, val failed: Boolean = false)
+/** A local model fetched in the background while android-sr covers for it. */
+data class ModelDownload(
+    val modelLabel: String,
+    val activity: String,
+    val fraction: Float?,
+    val failed: Boolean = false,
+)
 
 /** What the cloud settings dialog shows. The key itself never enters UI state. */
 data class CloudSummary(val provider: CloudProvider, val model: String, val hasKey: Boolean)
@@ -81,6 +105,8 @@ data class IntakeState(
     /** The URI string of the clip whose decoded WAV is playing, if any. */
     val playing: String? = null,
     val engine: EngineChoice = EngineChoice.WHISPER_Q8,
+    /** Which on-device model the primary "Local" button runs. */
+    val localEngine: EngineChoice = EngineChoice.WHISPER_Q8,
     /** Keyed by [transcriptKey], so one note keeps a transcript per engine for comparison. */
     val transcripts: Map<String, TranscribeState> = emptyMap(),
     val modelDownload: ModelDownload? = null,
@@ -90,6 +116,13 @@ data class IntakeState(
     val lastRun: Map<String, EngineChoice> = emptyMap(),
     /** Every transcript kept on the phone, newest first, including this session's. */
     val history: List<HistoryEntry> = emptyList(),
+    /** Language hint for all engines ("auto" for automatic detection; Italian by default). */
+    val language: TranscriptionLanguage = TranscriptionLanguage.DEFAULT,
+    /**
+     * Clean vs verbatim transcript style for Cohere Transcribe 2. Clean removes fillers,
+     * repetitions and false starts; verbatim keeps them as spoken.
+     */
+    val cleanTranscripts: Boolean = true,
     /**
      * Swear words as said rather than masked, for engines that mask and can be told not to:
      * Android's recognizer, and Azure behind OpenRouter's Microsoft models. On by default.
@@ -200,7 +233,20 @@ class TranscriptionHub private constructor(private val application: Application)
 
     init {
         publishCloudSummary()
-        _state.update { it.copy(showProfanity = transcriptPrefs.getBoolean(PREF_SHOW_PROFANITY, true)) }
+        val savedLocal = transcriptPrefs.getString(PREF_LOCAL_ENGINE, null)
+            ?.let { id -> EngineChoice.LOCAL_MODELS.firstOrNull { it.id == id } }
+            ?: EngineChoice.WHISPER_Q8
+        val savedLanguage = TranscriptionLanguage.fromCode(transcriptPrefs.getString(PREF_LANGUAGE, null))
+            ?: TranscriptionLanguage.DEFAULT
+        _state.update {
+            it.copy(
+                engine = savedLocal,
+                localEngine = savedLocal,
+                language = savedLanguage,
+                cleanTranscripts = transcriptPrefs.getBoolean(PREF_CLEAN_TRANSCRIPTS, true),
+                showProfanity = transcriptPrefs.getBoolean(PREF_SHOW_PROFANITY, true),
+            )
+        }
         scope.launch {
             val history = historyStore.load()
             _state.update { it.copy(history = (it.history + history).distinctBy { e -> e.id }) }
@@ -244,7 +290,7 @@ class TranscriptionHub private constructor(private val application: Application)
         }
         val download = state.modelDownload
         if (download != null && !download.failed) {
-            return ForegroundWork("Downloading the Whisper model", download.activity, download.fraction?.let { (it * 100).roundToInt() })
+            return ForegroundWork("Downloading ${download.modelLabel}", download.activity, download.fraction?.let { (it * 100).roundToInt() })
         }
         return null
     }
@@ -259,7 +305,19 @@ class TranscriptionHub private constructor(private val application: Application)
             @Suppress("DEPRECATION")
             (extras?.get(EXTRA_THREADS) as? Number)?.let { whisperThreads = it.toInt() }
             extras?.getString(EXTRA_ENGINE)?.let { id ->
-                EngineChoice.entries.firstOrNull { it.id == id }?.let(::selectEngine)
+                EngineChoice.entries.firstOrNull { it.id == id }?.let { choice ->
+                    selectEngine(choice)
+                    if (choice.isLocalModel) _state.update { it.copy(localEngine = choice) }
+                }
+            }
+            extras?.getString(EXTRA_LANGUAGE)?.let { raw ->
+                TranscriptionLanguage.fromCode(raw)?.let { lang -> _state.update { it.copy(language = lang) } }
+            }
+            extras?.getString(EXTRA_STYLE)?.trim()?.lowercase()?.let { style ->
+                when (style) {
+                    "clean" -> _state.update { it.copy(cleanTranscripts = true) }
+                    "verbatim" -> _state.update { it.copy(cleanTranscripts = false) }
+                }
             }
         }
         val fresh = ShareIntake.urisFrom(intent).filter { handled.add(it.toString()) }
@@ -281,6 +339,25 @@ class TranscriptionHub private constructor(private val application: Application)
 
     fun selectEngine(choice: EngineChoice) {
         _state.update { it.copy(engine = choice) }
+    }
+
+    /** Picks which local model the primary "Local" button uses on new notes. */
+    fun setLocalEngine(choice: EngineChoice) {
+        if (!choice.isLocalModel) return
+        transcriptPrefs.edit().putString(PREF_LOCAL_ENGINE, choice.id).apply()
+        _state.update { it.copy(engine = choice, localEngine = choice) }
+    }
+
+    /** Applies to transcriptions started from now on; finished ones keep the text they got. */
+    fun setLanguage(language: TranscriptionLanguage) {
+        transcriptPrefs.edit().putString(PREF_LANGUAGE, language.code).apply()
+        _state.update { it.copy(language = language) }
+    }
+
+    /** Clean vs verbatim transcripts for Cohere Transcribe 2. Applies to new transcriptions. */
+    fun setCleanTranscripts(clean: Boolean) {
+        transcriptPrefs.edit().putBoolean(PREF_CLEAN_TRANSCRIPTS, clean).apply()
+        _state.update { it.copy(cleanTranscripts = clean) }
     }
 
     /** Applies to transcriptions started from now on; finished ones keep the text they got. */
@@ -360,8 +437,8 @@ class TranscriptionHub private constructor(private val application: Application)
     }
 
     /**
-     * Whisper first, android-sr when Whisper cannot run. A missing model is downloaded in the
-     * background for next time rather than making this note wait for 874 MB.
+     * Local model first, android-sr when it cannot run. A missing model is downloaded in the
+     * background for next time rather than making this note wait for a large GGUF/GGML download.
      */
     private suspend fun transcribeWithFallback(
         clip: SharedClip,
@@ -369,14 +446,15 @@ class TranscriptionHub private constructor(private val application: Application)
         audio: DecodedAudio,
         key: String,
     ): TranscribeState.Done {
-        val model = choice.whisperModel ?: return runEngine(clip, choice, audio, key, note = null)
+        val model = choice.localModel ?: return runEngine(clip, choice, audio, key, note = null)
         val app = application
+        val ready = if (choice.needsVad) WhisperEngine.isReady(app, model) else CohereEngine.isReady(app, model)
 
-        if (!WhisperEngine.isReady(app, model)) {
-            downloadInBackground(model)
+        if (!ready) {
+            downloadInBackground(choice, model)
             return runEngine(
                 clip, EngineChoice.ANDROID_SR, audio, key,
-                note = "Whisper's model is still downloading, so android-sr transcribed this note.",
+                note = "${choice.label}'s model is still downloading, so android-sr transcribed this note.",
             )
         }
         return try {
@@ -387,7 +465,7 @@ class TranscriptionHub private constructor(private val application: Application)
             Log.w(TAG, "${choice.id} failed; falling back to android-sr", e)
             runEngine(
                 clip, EngineChoice.ANDROID_SR, audio, key,
-                note = "Whisper failed (${describe(e)}), so android-sr transcribed this note.",
+                note = "${choice.label} failed (${describe(e)}), so android-sr transcribed this note.",
             )
         }
     }
@@ -442,15 +520,18 @@ class TranscriptionHub private constructor(private val application: Application)
         }
     }
 
-    /** Fetches [model] and the voice-detection model, once, showing progress in a banner. */
-    private fun downloadInBackground(model: ModelFile) {
+    /** Fetches [model] (and Silero VAD when needed), once, showing progress in a banner. */
+    private fun downloadInBackground(choice: EngineChoice, model: ModelFile) {
         if (modelDownloadJob?.isActive == true) return
         val store = ModelStore(application)
+        val files = if (choice.needsVad) listOf(model, Models.SILERO_VAD) else listOf(model)
         modelDownloadJob = scope.launch {
             try {
-                for (file in listOf(model, Models.SILERO_VAD)) {
+                for (file in files) {
                     store.ensure(file) { progress ->
-                        _state.update { it.copy(modelDownload = ModelDownload(progress.activity, progress.fraction)) }
+                        _state.update {
+                            it.copy(modelDownload = ModelDownload(choice.label, progress.activity, progress.fraction))
+                        }
                     }
                 }
                 _state.update { it.copy(modelDownload = null) }
@@ -459,7 +540,14 @@ class TranscriptionHub private constructor(private val application: Application)
             } catch (e: Exception) {
                 Log.w(TAG, "background download of ${model.fileName} failed", e)
                 _state.update {
-                    it.copy(modelDownload = ModelDownload("Whisper model download failed: ${describe(e)}", null, failed = true))
+                    it.copy(
+                        modelDownload = ModelDownload(
+                            choice.label,
+                            "${choice.label} download failed: ${describe(e)}",
+                            null,
+                            failed = true,
+                        ),
+                    )
                 }
             }
         }
@@ -499,20 +587,34 @@ class TranscriptionHub private constructor(private val application: Application)
     /** A fresh engine for [choice], plus a line saying how it is set up, for the result. */
     private fun createEngine(choice: EngineChoice): Pair<TranscriptionEngine, String> {
         val app = application
-        val showProfanity = _state.value.showProfanity
+        val current = _state.value
+        val language = current.language
+        val showProfanity = current.showProfanity
+        val cleanTranscripts = current.cleanTranscripts
         return when (choice) {
             EngineChoice.ANDROID_SR ->
-                AndroidSpeechEngine(app, feedSpeed, maskProfanity = !showProfanity) to "fed at ${feedSpeed}× real time"
+                AndroidSpeechEngine(app, feedSpeed, maskProfanity = !showProfanity, language = language) to
+                    "fed at ${feedSpeed}× real time, ${language.code}"
             EngineChoice.WHISPER_Q8 ->
-                WhisperEngine(app, Models.WHISPER_TURBO_Q8, choice.id, whisperThreads) to whisperSettings()
+                WhisperEngine(app, Models.WHISPER_TURBO_Q8, choice.id, whisperThreads, language) to whisperSettings(language)
+            EngineChoice.COHERE2_NANO ->
+                CohereEngine(app, Models.COHERE2_NANO_Q8, choice.id, whisperThreads, language, cleanTranscripts) to
+                    cohereSettings(language, cleanTranscripts)
+            EngineChoice.COHERE2_2B ->
+                CohereEngine(app, Models.COHERE2_2B_Q8, choice.id, whisperThreads, language, cleanTranscripts) to
+                    cohereSettings(language, cleanTranscripts)
             EngineChoice.CLOUD -> {
                 val settings = cloudStore.load()
-                CloudEngine(settings, showProfanity) to "${settings.provider.label}, ${settings.model}"
+                CloudEngine(settings, showProfanity, language) to "${settings.provider.label}, ${settings.model}"
             }
         }
     }
 
-    private fun whisperSettings() = "$whisperThreads threads, greedy, voice detection on"
+    private fun whisperSettings(language: TranscriptionLanguage) =
+        "$whisperThreads threads, ${language.code}, greedy, voice detection on"
+
+    private fun cohereSettings(language: TranscriptionLanguage, clean: Boolean) =
+        "$whisperThreads threads, ${language.code}, ${if (clean) "clean" else "verbatim"}, word timestamps"
 
     /** Decodes [clip] and keeps its audio, or publishes why not and returns null. */
     private suspend fun decodeAndKeep(clip: SharedClip, onProgress: (Float) -> Unit): DecodedAudio? {
@@ -627,6 +729,8 @@ class TranscriptionHub private constructor(private val application: Application)
         const val EXTRA_FEED_SPEED = "dev.junjo.eztranscribe.FEED_SPEED"
         const val EXTRA_THREADS = "dev.junjo.eztranscribe.THREADS"
         const val EXTRA_ENGINE = "dev.junjo.eztranscribe.ENGINE"
+        const val EXTRA_LANGUAGE = "dev.junjo.eztranscribe.LANGUAGE"
+        const val EXTRA_STYLE = "dev.junjo.eztranscribe.STYLE"
 
         /** The Tensor G5 has 1 + 5 fast cores and 2 slow ones; a slow core would hold the others up. */
         const val DEFAULT_WHISPER_THREADS = 6
@@ -639,6 +743,9 @@ class TranscriptionHub private constructor(private val application: Application)
         const val DEFAULT_FEED_SPEED = 2.0
 
         private const val TAG = "Transcription"
+        private const val PREF_LOCAL_ENGINE = "local_engine"
+        private const val PREF_LANGUAGE = "language"
+        private const val PREF_CLEAN_TRANSCRIPTS = "clean_transcripts"
         private const val PREF_SHOW_PROFANITY = "show_profanity"
         private val UNSAFE_FILENAME_CHARS = Regex("[^A-Za-z0-9._-]")
     }

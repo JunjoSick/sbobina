@@ -26,25 +26,41 @@ data class ModelFile(
 
 object Models {
     private const val WHISPER_CPP = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
+    private const val COHERE2_NANO_REPO = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main"
+    private const val COHERE2_2B_REPO = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main"
 
     // Sizes and SHA-256 from Hugging Face's own LFS metadata for these files. q5_0 was dropped: on
     // this chip it was slower than q8_0 (ggml has repacked int8 kernels only for q8_0).
     val WHISPER_TURBO_Q8 = ModelFile(
         fileName = "ggml-large-v3-turbo-q8_0.bin",
         url = "$WHISPER_CPP/ggml-large-v3-turbo-q8_0.bin",
-        bytes = 874_188_075,
+        bytes = 874_188_075L,
         sha256 = "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
         label = "Whisper model (q8)",
     )
     val SILERO_VAD = ModelFile(
         fileName = "ggml-silero-v6.2.0.bin",
         url = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
-        bytes = 885_098,
+        bytes = 885_098L,
         sha256 = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
         label = "voice detection model",
     )
+    val COHERE2_NANO_Q8 = ModelFile(
+        fileName = "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        url = "$COHERE2_NANO_REPO/cohere-transcribe-2.0-nano-Q8_0.gguf",
+        bytes = 527_797_280L,
+        sha256 = "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+        label = "Cohere 2 Nano model (q8)",
+    )
+    val COHERE2_2B_Q8 = ModelFile(
+        fileName = "cohere-transcribe-2.0-Q8_0.gguf",
+        url = "$COHERE2_2B_REPO/cohere-transcribe-2.0-Q8_0.gguf",
+        bytes = 2_352_361_856L,
+        sha256 = "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+        label = "Cohere 2 (2B) model (q8)",
+    )
 
-    val ALL = listOf(WHISPER_TURBO_Q8, SILERO_VAD)
+    val ALL = listOf(WHISPER_TURBO_Q8, SILERO_VAD, COHERE2_NANO_Q8, COHERE2_2B_Q8)
 }
 
 /**

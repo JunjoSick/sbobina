@@ -25,6 +25,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -47,25 +48,31 @@ class AndroidSpeechEngine(
     private val feedSpeed: Double,
     /** Android masks swear words by default ("c****"); false asks for them as said. */
     private val maskProfanity: Boolean,
+    private val language: TranscriptionLanguage = TranscriptionLanguage.DEFAULT,
 ) : TranscriptionEngine {
 
     override val id = "android-sr"
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    // Android's offline recognizer requires a concrete BCP-47 locale; fall back to the device locale for Auto.
+    private val localeTag: String = language.androidLocaleTag ?: Locale.getDefault().toLanguageTag()
+    private val primaryCode: String = localeTag.substringBefore('-').substringBefore('_')
+    private val languageLabel: String =
+        if (language.isAuto) Locale.getDefault().displayLanguage.ifBlank { localeTag } else language.label
 
     override suspend fun prepare(onProgress: (PrepareProgress) -> Unit) {
-        onProgress(PrepareProgress("Checking the Italian speech model", null))
+        onProgress(PrepareProgress("Checking the $languageLabel speech model", null))
         withContext(Dispatchers.Main) {
             if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
                 throw EngineUnavailableException("this phone has no on-device speech recognizer")
             }
             val support = recognitionSupport()
             when {
-                support.installedOnDeviceLanguages.matchesItalian() -> Unit
-                support.pendingOnDeviceLanguages.matchesItalian() ->
-                    throw EngineUnavailableException("the Italian speech model is still downloading")
-                support.supportedOnDeviceLanguages.matchesItalian() -> downloadItalianModel(onProgress)
-                else -> throw EngineUnavailableException("the on-device recognizer does not support Italian")
+                support.installedOnDeviceLanguages.matchesTarget() -> Unit
+                support.pendingOnDeviceLanguages.matchesTarget() ->
+                    throw EngineUnavailableException("the $languageLabel speech model is still downloading")
+                support.supportedOnDeviceLanguages.matchesTarget() -> downloadModel(onProgress)
+                else -> throw EngineUnavailableException("the on-device recognizer does not support $languageLabel")
             }
         }
     }
@@ -218,14 +225,14 @@ class AndroidSpeechEngine(
      * silent: on Android 17 the system server throws a NullPointerException trying to report a
      * download error to the absent listener, and the request is lost.
      */
-    private suspend fun downloadItalianModel(report: (PrepareProgress) -> Unit) {
+    private suspend fun downloadModel(report: (PrepareProgress) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             recognizer.triggerModelDownload(intent(source = null, sampleRate = 0))
             // The call is asynchronous; destroying the recognizer at once can cut it off.
             mainHandler.postDelayed({ recognizer.destroy() }, LEGACY_DOWNLOAD_GRACE_MS)
             throw EngineUnavailableException(
-                "the Italian speech model was not installed; a download has been requested",
+                "the $languageLabel speech model was not installed; a download has been requested",
             )
         }
 
@@ -246,7 +253,7 @@ class AndroidSpeechEngine(
                     object : ModelDownloadListener {
                         override fun onProgress(completedPercent: Int) {
                             percent = completedPercent
-                            report(PrepareProgress("Downloading the Italian speech model", completedPercent / 100f))
+                            report(PrepareProgress("Downloading the $languageLabel speech model", completedPercent / 100f))
                         }
 
                         override fun onSuccess() = close(DownloadOutcome.Installed)
@@ -259,14 +266,14 @@ class AndroidSpeechEngine(
         }
 
         when (outcome) {
-            DownloadOutcome.Installed -> Log.i(TAG, "Italian speech model installed")
+            DownloadOutcome.Installed -> Log.i(TAG, "$languageLabel speech model installed")
             DownloadOutcome.Scheduled -> throw EngineUnavailableException(
-                "the Italian speech model download is scheduled; the system fetches it later, usually on Wi-Fi",
+                "the $languageLabel speech model download is scheduled; the system fetches it later, usually on Wi-Fi",
             )
             is DownloadOutcome.Failed -> throw EngineUnavailableException(
-                "the Italian speech model could not be downloaded: ${errorName(outcome.error)}",
+                "the $languageLabel speech model could not be downloaded: ${errorName(outcome.error)}",
             )
-            null -> throw EngineUnavailableException("the Italian speech model is still downloading ($percent%)")
+            null -> throw EngineUnavailableException("the $languageLabel speech model is still downloading ($percent%)")
         }
     }
 
@@ -329,7 +336,7 @@ class AndroidSpeechEngine(
                         recognizer.destroy()
                         if (continuation.isActive) {
                             continuation.resumeWithException(
-                                EngineUnavailableException("could not ask the recognizer about Italian: ${errorName(error)}"),
+                                EngineUnavailableException("could not ask the recognizer about $languageLabel: ${errorName(error)}"),
                             )
                         }
                     }
@@ -340,7 +347,7 @@ class AndroidSpeechEngine(
     private fun intent(source: ParcelFileDescriptor?, sampleRate: Int) =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, LANGUAGE)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             if (source != null) {
                 putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, source)
@@ -359,8 +366,8 @@ class AndroidSpeechEngine(
     private fun Bundle.firstResult(): String? =
         getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
-    private fun List<String>.matchesItalian() =
-        any { it.equals(LANGUAGE, ignoreCase = true) || it.substringBefore('-').equals("it", ignoreCase = true) }
+    private fun List<String>.matchesTarget() =
+        any { it.equals(localeTag, ignoreCase = true) || it.substringBefore('-').equals(primaryCode, ignoreCase = true) }
 
     private fun errorName(error: Int): String = when (error) {
         SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "ERROR_NETWORK_TIMEOUT"
@@ -383,7 +390,6 @@ class AndroidSpeechEngine(
 
     private companion object {
         const val TAG = "AndroidSpeechEngine"
-        const val LANGUAGE = "it-IT"
 
         /** 100 ms of 16 kHz audio per write. */
         const val CHUNK_SAMPLES = 1600
