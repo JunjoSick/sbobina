@@ -210,8 +210,9 @@ bool is_cjk_dominant(const std::string & utf8) {
     return cjk > 0 && cjk >= other;
 }
 
-bool ensure_session(Engine * e, int threads) {
+bool ensure_session(Engine * e, int threads, int decode_threads) {
     if (e->session != nullptr && e->session_threads == threads) {
+        transcribe_session_set_decode_threads(e->session, decode_threads);
         return true;
     }
     if (e->session != nullptr) {
@@ -229,6 +230,7 @@ bool ensure_session(Engine * e, int threads) {
         return false;
     }
     e->session_threads = threads;
+    transcribe_session_set_decode_threads(e->session, decode_threads);
     transcribe_set_abort_callback(e->session, should_abort, e);
     return true;
 }
@@ -308,6 +310,7 @@ Java_dev_junjo_eztranscribe_transcribe_TranscribeNative_transcribe(
     jlong       handle,
     jfloatArray pcm,
     jint        threads,
+    jint        decode_threads,
     jstring     language,
     jboolean    clean_style,
     jboolean    word_timestamps,
@@ -330,7 +333,7 @@ Java_dev_junjo_eztranscribe_transcribe_TranscribeNative_transcribe(
     }
     const size_t n_samples = static_cast<size_t>(n_samples_j);
 
-    if (!ensure_session(e, static_cast<int>(threads))) {
+    if (!ensure_session(e, static_cast<int>(threads), static_cast<int>(decode_threads))) {
         return static_cast<jint>(TRANSCRIBE_ERR_OOM);
     }
 

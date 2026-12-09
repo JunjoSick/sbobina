@@ -21,6 +21,7 @@ class CohereEngine(
     private val model: ModelFile,
     override val id: String,
     private val threads: Int,
+    private val decodeThreads: Int = threads,
     private val language: TranscriptionLanguage = TranscriptionLanguage.DEFAULT,
     private val cleanStyle: Boolean = true,
 ) : TranscriptionEngine {
@@ -80,6 +81,7 @@ class CohereEngine(
                 handle = handle,
                 pcm = pcm,
                 threads = threads,
+                decodeThreads = decodeThreads,
                 language = langArg,
                 cleanStyle = cleanStyle,
                 wordTimestamps = true,

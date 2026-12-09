@@ -903,6 +903,13 @@ extern "C" void transcribe_set_abort_callback(struct transcribe_session * sessio
     session->abort_userdata = user_data;
 }
 
+extern "C" void transcribe_session_set_decode_threads(struct transcribe_session * session, int n_threads) {
+    if (session == nullptr) {
+        return;
+    }
+    session->n_decode_threads = n_threads > 0 ? n_threads : 0;
+}
+
 extern "C" bool transcribe_was_aborted(const struct transcribe_session * session) {
     if (session == nullptr) {
         return false;

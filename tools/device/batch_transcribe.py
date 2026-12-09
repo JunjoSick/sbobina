@@ -57,6 +57,8 @@ def run_once(clip, ref, out_dir, audio_s, engine, settings):
         extras += f" --ef {EXTRA}FEED_SPEED {settings['speed']}"
     if "threads" in settings:
         extras += f" --ei {EXTRA}THREADS {settings['threads']}"
+    if "decode_threads" in settings:
+        extras += f" --ei {EXTRA}DECODE_THREADS {settings['decode_threads']}"
     if "lang" in settings:
         extras += f" --es {EXTRA}LANGUAGE {settings['lang']}"
     if "style" in settings:

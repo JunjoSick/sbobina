@@ -33,8 +33,8 @@ internal object LocalModelCache {
         idleMs = IDLE_MS,
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         ioDispatcher = Dispatchers.IO,
-        load = TranscribeNative::load,
-        free = TranscribeNative::free,
+        load = { path -> TranscribeNative.load(path) },
+        free = { handle -> TranscribeNative.free(handle) },
         onUnload = { path, reason ->
             Log.i(TAG, "unloaded ${File(path).name}: $reason")
         },

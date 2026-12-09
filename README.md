@@ -259,9 +259,11 @@ real note.
 - **Features.** All 14 Cohere languages plus `Auto-detect` (Italian default), **Clean transcripts**
   (on by default; off keeps verbatim speech), and 10 ms word timestamps. Long notes (>35 s) split at
   quiet energy valleys so progress and partial text stream chunk by chunk.
-- **Build.** Compiled for `armv8.2-a+dotprod+fp16` (omitting `+i8mm` so ggml keeps tinyBLAS's ARM
-  dotprod `Q8_0` kernels active on mmap'd GGUFs), always optimised, without OpenMP, arm64 only, and
-  16 KB page-aligned.
+- **Build & threading.** Compiled for `armv8.2-a+dotprod+fp16` (omitting `+i8mm` so ggml keeps
+  tinyBLAS's ARM dotprod `Q8_0` kernels active on mmap'd GGUFs), always optimised, without OpenMP,
+  arm64 only, and 16 KB page-aligned. The encoder runs across all 6 fast cores while the
+  barrier-bound autoregressive decoder runs on 1 thread for Nano (2.5× faster than 6 threads on
+  Pixel 10: 5.0 s vs. 12.4 s) and 2 threads for 2B (~1.9× faster than 6 threads).
 - **Caching.** Weights are memory-mapped read-only (`CPU_Mapped`). `LocalModelCache` keeps the
   loaded model warm for 5 idle minutes so back-to-back voice notes skip loading, ignores
   `TRIM_MEMORY_UI_HIDDEN` (switching back to WhatsApp), and unloads immediately on real memory
@@ -522,6 +524,7 @@ Debug builds accept these extras on the share intent; release builds ignore them
 - `--es dev.junjo.eztranscribe.ENGINE <id>`
 - `--ef dev.junjo.eztranscribe.FEED_SPEED <speed>`
 - `--ei dev.junjo.eztranscribe.THREADS <n>`
+- `--ei dev.junjo.eztranscribe.DECODE_THREADS <n>`
 - `--es dev.junjo.eztranscribe.LANGUAGE <code|auto>`
 - `--es dev.junjo.eztranscribe.STYLE <clean|verbatim>`
 

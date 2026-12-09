@@ -39,6 +39,7 @@ object TranscribeNative {
         handle: Long,
         pcm: FloatArray,
         threads: Int,
+        decodeThreads: Int,
         language: String?,
         cleanStyle: Boolean,
         wordTimestamps: Boolean,

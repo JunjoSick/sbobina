@@ -1916,6 +1916,14 @@ TRANSCRIBE_API void transcribe_set_abort_callback(struct transcribe_session * se
                                                   void *                      user_data);
 
 /*
+ * Optional override for autoregressive decoder thread count (<= 0 reuses
+ * session n_threads). Token-by-token decoding is barrier/bandwidth bound on
+ * mobile CPUs and runs 2-2.5x faster on 1-2 threads while the encoder still
+ * scales across all fast cores.
+ */
+TRANSCRIBE_API void transcribe_session_set_decode_threads(struct transcribe_session * session, int n_threads);
+
+/*
  * True if the most recent transcribe_run was aborted by the installed
  * callback returning true. Reset to false at the top of each
  * transcribe_run. Returns false if session is NULL.

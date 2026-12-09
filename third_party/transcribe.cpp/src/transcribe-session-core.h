@@ -45,6 +45,9 @@ struct SessionCore {
     // "library picks a sensible default" (matches the factory).
     int n_threads = 0;
 
+    // Optional decoder-only thread count override; <= 0 falls back to n_threads.
+    int n_decode_threads = 0;
+
     // Stage timings of the last run (microseconds).
     int64_t t_mel_us    = 0;
     int64_t t_encode_us = 0;

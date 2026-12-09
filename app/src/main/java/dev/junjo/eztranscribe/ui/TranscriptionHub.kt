@@ -223,8 +223,10 @@ class TranscriptionHub private constructor(private val application: Application)
      */
     private var feedSpeed = DEFAULT_FEED_SPEED
 
-    /** On-device inference threads: one per fast core on Tensor G5. */
+    /** On-device encoder threads: one per fast core on Tensor G5. */
     private var localThreads = DEFAULT_LOCAL_THREADS
+    /** Optional debug override for autoregressive decoder threads; null uses the model default. */
+    private var decodeThreadsOverride: Int? = null
     private val debuggable = application.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     /** True when a debug bench intent picked the engine, so we leave both models intact on disk. */
     private var debugEngineOverride = false
@@ -326,6 +328,8 @@ class TranscriptionHub private constructor(private val application: Application)
             (extras?.get(EXTRA_FEED_SPEED) as? Number)?.let { feedSpeed = it.toDouble() }
             @Suppress("DEPRECATION")
             (extras?.get(EXTRA_THREADS) as? Number)?.let { localThreads = it.toInt() }
+            @Suppress("DEPRECATION")
+            (extras?.get(EXTRA_DECODE_THREADS) as? Number)?.let { decodeThreadsOverride = it.toInt() }
             extras?.getString(EXTRA_ENGINE)?.let { id ->
                 EngineChoice.entries.firstOrNull { it.id == id }?.let { choice ->
                     debugEngineOverride = true
@@ -669,12 +673,16 @@ class TranscriptionHub private constructor(private val application: Application)
             EngineChoice.ANDROID_SR ->
                 AndroidSpeechEngine(app, feedSpeed, maskProfanity = !showProfanity, language = language) to
                     "fed at ${feedSpeed}× real time, ${language.code}"
-            EngineChoice.COHERE2_NANO ->
-                CohereEngine(app, Models.COHERE2_NANO_Q8, choice.id, localThreads, language, cleanTranscripts) to
-                    cohereSettings(language, cleanTranscripts)
-            EngineChoice.COHERE2_2B ->
-                CohereEngine(app, Models.COHERE2_2B_Q8, choice.id, localThreads, language, cleanTranscripts) to
-                    cohereSettings(language, cleanTranscripts)
+            EngineChoice.COHERE2_NANO -> {
+                val dec = decodeThreadsOverride ?: minOf(localThreads, DEFAULT_NANO_DECODE_THREADS)
+                CohereEngine(app, Models.COHERE2_NANO_Q8, choice.id, localThreads, dec, language, cleanTranscripts) to
+                    cohereSettings(dec, language, cleanTranscripts)
+            }
+            EngineChoice.COHERE2_2B -> {
+                val dec = decodeThreadsOverride ?: minOf(localThreads, DEFAULT_2B_DECODE_THREADS)
+                CohereEngine(app, Models.COHERE2_2B_Q8, choice.id, localThreads, dec, language, cleanTranscripts) to
+                    cohereSettings(dec, language, cleanTranscripts)
+            }
             EngineChoice.CLOUD -> {
                 val settings = cloudStore.load()
                 CloudEngine(settings, showProfanity, language) to "${settings.provider.label}, ${settings.model}"
@@ -682,8 +690,8 @@ class TranscriptionHub private constructor(private val application: Application)
         }
     }
 
-    private fun cohereSettings(language: TranscriptionLanguage, clean: Boolean) =
-        "$localThreads threads, ${language.code}, ${if (clean) "clean" else "verbatim"}, word timestamps"
+    private fun cohereSettings(decodeThreads: Int, language: TranscriptionLanguage, clean: Boolean) =
+        "$localThreads/$decodeThreads threads, ${language.code}, ${if (clean) "clean" else "verbatim"}, word timestamps"
 
     /** Decodes [clip] and keeps its audio, or publishes why not and returns null. */
     private suspend fun decodeAndKeep(clip: SharedClip, onProgress: (Float) -> Unit): DecodedAudio? {
@@ -797,12 +805,21 @@ class TranscriptionHub private constructor(private val application: Application)
         // Debug builds only, for the bench scripts: override settings for the clip the intent carries.
         const val EXTRA_FEED_SPEED = "dev.junjo.eztranscribe.FEED_SPEED"
         const val EXTRA_THREADS = "dev.junjo.eztranscribe.THREADS"
+        const val EXTRA_DECODE_THREADS = "dev.junjo.eztranscribe.DECODE_THREADS"
         const val EXTRA_ENGINE = "dev.junjo.eztranscribe.ENGINE"
         const val EXTRA_LANGUAGE = "dev.junjo.eztranscribe.LANGUAGE"
         const val EXTRA_STYLE = "dev.junjo.eztranscribe.STYLE"
 
         /** The Tensor G5 has 1 + 5 fast cores and 2 slow ones; a slow core would hold the others up. */
         const val DEFAULT_LOCAL_THREADS = 6
+
+        /**
+         * Autoregressive decoding is synchronization- and bandwidth-bound on small per-token
+         * matvecs: on Pixel 10, Nano decoded 2.5× faster on 1 thread (5.0 s vs 12.4 s at 6) and
+         * 2B decoded ~1.9× faster on 2 threads (510 ms vs 955 ms at 6) while running much cooler.
+         */
+        const val DEFAULT_NANO_DECODE_THREADS = 1
+        const val DEFAULT_2B_DECODE_THREADS = 2
 
         /**
          * Measured on a 3-minute Opus note: 1×, 2× and 3× give word-identical transcripts, 4× drops a

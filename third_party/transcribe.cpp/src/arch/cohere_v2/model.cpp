@@ -608,7 +608,7 @@ transcribe_status new_compute_ctx(CohereV2Session * s, size_t n_tensors, size_t 
     return s->compute_ctx != nullptr ? TRANSCRIBE_OK : TRANSCRIBE_ERR_OOM;
 }
 
-transcribe_status ensure_sched(CohereV2Session * s, CohereV2Model * m) {
+transcribe_status ensure_sched(CohereV2Session * s, CohereV2Model * m, int n_threads) {
     if (s->sched == nullptr) {
         s->sched = ggml_backend_sched_new(m->plan.scheduler_list.data(), nullptr,
                                           static_cast<int>(m->plan.scheduler_list.size()), 32768, false, true);
@@ -617,7 +617,7 @@ transcribe_status ensure_sched(CohereV2Session * s, CohereV2Model * m) {
             return TRANSCRIBE_ERR_BACKEND;
         }
     }
-    transcribe::configure_sched_n_threads(s->sched, s->n_threads);
+    transcribe::configure_sched_n_threads(s->sched, n_threads);
     return TRANSCRIBE_OK;
 }
 
@@ -757,7 +757,7 @@ transcribe_status encode_piece(CohereV2Session *     s,
                 "%s: %d encoder frames exceed the trained %d (max_position_embeddings); proceeding (RoPE, soft window)",
                 kTag, eg.T_full, hp.enc_max_pos);
     }
-    if (const auto st = ensure_sched(s, m); st != TRANSCRIBE_OK) {
+    if (const auto st = ensure_sched(s, m, s->n_threads); st != TRANSCRIBE_OK) {
         return st;
     }
     std::vector<float> cos_tab, sin_tab;
@@ -865,7 +865,8 @@ transcribe_status decode_streams(CohereV2Session *                    s,
     const bool                   single = (B == 1);
     outs.assign(B, StreamOut{});
 
-    if (const auto st = ensure_sched(s, m); st != TRANSCRIBE_OK) {
+    const int dec_threads = s->n_decode_threads > 0 ? s->n_decode_threads : s->n_threads;
+    if (const auto st = ensure_sched(s, m, dec_threads); st != TRANSCRIBE_OK) {
         return st;
     }
     std::vector<DecStream> streams(B);

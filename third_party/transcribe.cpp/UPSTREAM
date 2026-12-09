@@ -7,3 +7,4 @@ Trimmed to build sources only (CMakeLists.txt, LICENSE, THIRD-PARTY-LICENSES.md,
 cmake/, ggml/, include/, src/). Local subproject edits:
 - src/CMakeLists.txt: use PROJECT_SOURCE_DIR instead of CMAKE_SOURCE_DIR for include/
 - CMakeLists.txt: guard CMAKE_RUNTIME_OUTPUT_DIRECTORY to top-level builds only
+- include/transcribe.h, src/transcribe-session-core.h, src/transcribe-asr.cpp, src/arch/cohere_v2/model.cpp: add transcribe_session_set_decode_threads() so cohere_v2 can run the encoder on all fast cores and autoregressive decoding on 1-2 threads
