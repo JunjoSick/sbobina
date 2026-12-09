@@ -6,6 +6,9 @@ plugins {
 android {
     namespace = "dev.junjo.eztranscribe"
     compileSdk = 37
+    // Pinned here too (matching :transcribe-native) so AGP's stripDebugSymbols finds llvm-strip
+    // and shrinks libtranscribe_cohere.so from ~49 MB unstripped down to ~3.5 MB.
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "dev.junjo.eztranscribe"

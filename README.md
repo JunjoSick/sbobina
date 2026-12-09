@@ -33,6 +33,12 @@ place.
 - Audio–text sync: play the note with the words highlighted as they are spoken, and jump to a word,
   so uncertain passages can be checked by ear. Cohere Transcribe 2 already reports 10 ms word-level
   timestamps on every run (`TranscriptionResult.words`).
+- Pipelined chunking for long notes (>35 s): decode chunk *k* on 1 thread while encoding chunk
+  *k+1* on 4–5 threads using two `transcribe_model` instances (0.x does not allow concurrent compute
+  on one model). Because weights are `CPU_Mapped` (mmap'd without `CPU_REPACK`), both instances
+  share one copy in the OS page cache and only duplicate working/KV buffers (~30–60 ms to open),
+  potentially cutting ~25% off multi-minute notes (~13 s on 3:04, ~14× RT) if dogfooding long notes
+  ever warrants the extra complexity.
 
 ## Status
 
@@ -261,9 +267,12 @@ real note.
   quiet energy valleys so progress and partial text stream chunk by chunk.
 - **Build & threading.** Compiled for `armv8.2-a+dotprod+fp16` (omitting `+i8mm` so ggml keeps
   tinyBLAS's ARM dotprod `Q8_0` kernels active on mmap'd GGUFs), always optimised, without OpenMP,
-  arm64 only, and 16 KB page-aligned. The encoder runs across all 6 fast cores while the
-  barrier-bound autoregressive decoder runs on 1 thread for Nano (2.5× faster than 6 threads on
-  Pixel 10: 5.0 s vs. 12.4 s) and 2 threads for 2B (~1.9× faster than 6 threads).
+  arm64 only, and 16 KB page-aligned. Encoder and decoder switch thread counts at every chunk
+  boundary: **4 encoder threads** (avoids spilling onto a little A520 core when `TranscriptionService`
+  moves to `/foreground` with `Cpus_allowed_list` `0-6`, which removes the Prime X4 and doubled
+  6-thread encode time from 11.9 s to 22.5 s) and **1 decoder thread for Nano** (beats 2 threads in
+  both foreground — 5.0 s vs. 6.2 s — and background without the X4 — 6.3 s vs. 7.8 s) / **2 decoder
+  threads for 2B**.
 - **Caching.** Weights are memory-mapped read-only (`CPU_Mapped`). `LocalModelCache` keeps the
   loaded model warm for 5 idle minutes so back-to-back voice notes skip loading, ignores
   `TRIM_MEMORY_UI_HIDDEN` (switching back to WhatsApp), and unloads immediately on real memory
@@ -274,18 +283,19 @@ real note.
 | `cohere-transcribe-2.0-nano-Q8_0.gguf` (default) | 528 MB | `2afb16bce03e…` |
 | `cohere-transcribe-2.0-Q8_0.gguf` (Extra quality) | 2.35 GB | `5541edf296d1…` |
 
-### Results on the Pixel 10 (6 threads, CPU)
+### Results on the Pixel 10 (CPU)
 
-| Clip | Engine | Settings | Wall time | Speed | Strict WER |
+| Clip | Engine | Mode / threads | Wall time | Speed | Strict WER |
 | --- | --- | --- | --- | --- | --- |
-| `short_it` (7.2 s) | **Cohere 2 Nano** | `it`, verbatim | **1.25 s** | **5.8× RT** | 0.0% |
-| `short_it` (7.2 s) | Cohere 2 (2B) | `it`, verbatim | 3.58 s | 2.0× RT | 0.0% |
-| `short_it` (7.2 s) | Whisper q8 *(retired)* | `it`, Silero VAD | 9.14 s | 0.79× RT | 0.0% |
-| `full_it` (3:04) | **Cohere 2 Nano** | `it`, clean (warm) | **24.7 s** | **7.5× RT** | 1.3%* |
-| `full_it` (3:04) | **Cohere 2 Nano** | `it`, verbatim (cold) | **30.3 s** | **6.1× RT** | 1.3%* |
-| `full_it` (3:04) | Cohere 2 (2B) | `it`, verbatim | 66.8 s | 2.75× RT | 1.3%* |
-| `full_it` (3:04) | Cohere 2 (2B) | `auto`, clean | 68.3 s | 2.69× RT | 1.3%* |
-| `full_it` (3:04) | Whisper q8 *(retired)* | `it`, Silero VAD | 133.4 s | 1.38× RT | 2.1% |
+| `short_it` (7.2 s) | **Cohere 2 Nano** | FG, 4/4, `it` clean | **1.01 s** | **7.1× RT** | 0.0% |
+| `short_it` (7.2 s) | Cohere 2 (2B) | FG, 4/4, `it` clean | 2.68 s | 2.7× RT | 0.0% |
+| `short_it` (7.2 s) | Whisper q8 *(retired)* | FG, 6, `it` + VAD | 9.14 s | 0.79× RT | 0.0% |
+| `full_it` (3:04) | **Cohere 2 Nano** | FG (`/top-app`, `0-7`), 6/1 | **16.7 s** | **11.0× RT** | 1.3%* |
+| `full_it` (3:04) | **Cohere 2 Nano** | **BG (`HOME`, `0-6`), 4/1 (default)** | **19.0 s** | **9.7× RT** | 1.3%* |
+| `full_it` (3:04) | Cohere 2 Nano | BG (`HOME`, `0-6`), 6/1 | 30.0 s | 6.1× RT | 1.3%* |
+| `full_it` (3:04) | Cohere 2 (2B) | FG, 6/6, `it` verbatim | 66.8 s | 2.75× RT | 1.3%* |
+| `full_it` (3:04) | Cohere 2 (2B) | FG, 6/6, `auto` clean | 68.3 s | 2.69× RT | 1.3%* |
+| `full_it` (3:04) | Whisper q8 *(retired)* | FG, 6, `it` + VAD | 133.4 s | 1.38× RT | 2.1% |
 | `roomtone_20s` (20 s) | **Cohere 2 Nano** | `it` / `auto`, no VAD | **1.9–2.4 s** | 0 words | pass |
 | `roomtone_20s` (20 s) | Cohere 2 (2B) | `it` / `auto`, no VAD | 6.7–7.5 s | 0 words | pass |
 

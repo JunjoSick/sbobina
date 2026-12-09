@@ -810,13 +810,20 @@ class TranscriptionHub private constructor(private val application: Application)
         const val EXTRA_LANGUAGE = "dev.junjo.eztranscribe.LANGUAGE"
         const val EXTRA_STYLE = "dev.junjo.eztranscribe.STYLE"
 
-        /** The Tensor G5 has 1 + 5 fast cores and 2 slow ones; a slow core would hold the others up. */
-        const val DEFAULT_LOCAL_THREADS = 6
+        /**
+         * Encoder thread count. Tensor G5 has 1 X4 + 5 A725 + 2 A520, and when TranscriptionService
+         * runs in the background Android moves the process to `/foreground` (`Cpus_allowed_list`
+         * 0-6, removing the X4). Asking for 6 threads spills onto a slow A520 straggler and doubles
+         * background encode time (22.5 s vs 11.9 s); 4 keeps every thread on the A725 cluster with
+         * one fast core free for WhatsApp (~18 s foreground, 19.0 s background on a 3:04 note).
+         */
+        const val DEFAULT_LOCAL_THREADS = 4
 
         /**
          * Autoregressive decoding is synchronization- and bandwidth-bound on small per-token
-         * matvecs: on Pixel 10, Nano decoded 2.5× faster on 1 thread (5.0 s vs 12.4 s at 6) and
-         * 2B decoded ~1.9× faster on 2 threads (510 ms vs 955 ms at 6) while running much cooler.
+         * matvecs: on Pixel 10, Nano decoded faster on 1 thread in both foreground (5.0 s vs 6.2 s
+         * at 2 and 12.4 s at 6) and background without the X4 (6.3 s vs 7.8 s at 2); 2B decoded
+         * fastest on 2 threads (510 ms vs 955 ms at 6 on short_it).
          */
         const val DEFAULT_NANO_DECODE_THREADS = 1
         const val DEFAULT_2B_DECODE_THREADS = 2
