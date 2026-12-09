@@ -6,7 +6,8 @@ plugins {
 android {
     namespace = "dev.junjo.eztranscribe"
     compileSdk = 37
-    // r30 builds 16 KB-aligned native libraries by default, which Android 15+ devices may require.
+    // Pinned here too (matching :transcribe-native) so AGP's stripDebugSymbols finds llvm-strip
+    // and shrinks libtranscribe_cohere.so from ~49 MB unstripped down to ~3.5 MB.
     ndkVersion = "30.0.16248370"
 
     defaultConfig {
@@ -15,20 +16,13 @@ android {
         // Held one behind compileSdk: the app opts in to 37's runtime behaviour
         // only once there is something on a device to test it against.
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 8
+        versionName = "0.8.0"
 
         ndk {
-            // whisper.cpp is built for 64-bit ARM only: the target phone, and every phone fast
-            // enough to run large-v3-turbo usefully.
+            // Native transcription is built for 64-bit ARM only: the target phone, and every phone
+            // fast enough to run Cohere Transcribe 2 usefully.
             abiFilters += "arm64-v8a"
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.31.6"
         }
     }
 
@@ -71,6 +65,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":transcribe-native"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)

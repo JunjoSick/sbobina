@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -80,6 +81,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.junjo.eztranscribe.engine.CloudProvider
+import dev.junjo.eztranscribe.engine.TranscriptionLanguage
 import dev.junjo.eztranscribe.share.SharedClip
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -98,6 +100,9 @@ fun IntakeScreen(
     onPlay: (SharedClip) -> Unit,
     onStop: () -> Unit,
     onTranscribe: (SharedClip, EngineChoice) -> Unit,
+    onExtraQualityModelChange: (Boolean) -> Unit,
+    onLanguageChange: (TranscriptionLanguage) -> Unit,
+    onCleanTranscriptsChange: (Boolean) -> Unit,
     onShowProfanityChange: (Boolean) -> Unit,
     cloudActions: CloudActions,
     historyActions: HistoryActions,
@@ -129,6 +134,9 @@ fun IntakeScreen(
         SettingsSheet(
             state = state,
             cloud = cloudActions,
+            onExtraQualityModelChange = onExtraQualityModelChange,
+            onLanguageChange = onLanguageChange,
+            onCleanTranscriptsChange = onCleanTranscriptsChange,
             onShowProfanityChange = onShowProfanityChange,
             onDismiss = { showSettings = false },
         )
@@ -189,6 +197,7 @@ fun IntakeScreen(
                 val uri = clip.uri.toString()
                 NoteCard(
                     clip = clip,
+                    localEngine = state.localEngine,
                     cloudProvider = state.cloudProvider,
                     onSetUpCloud = { showSettings = true },
                     versions = EngineChoice.entries.mapNotNull { engine ->
@@ -259,7 +268,7 @@ private fun EmptyState(historyCount: Int, onOpenHistory: () -> Unit, modifier: M
     }
 }
 
-/** A Whisper model downloading while android-sr covers, or why the download failed. */
+/** A local model downloading while android-sr covers, or why the download failed. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun DownloadBanner(download: ModelDownload) {
@@ -293,6 +302,7 @@ private fun DownloadBanner(download: ModelDownload) {
 @Composable
 private fun NoteCard(
     clip: SharedClip,
+    localEngine: EngineChoice,
     cloudProvider: CloudProvider?,
     onSetUpCloud: () -> Unit,
     versions: Map<EngineChoice, TranscribeState>,
@@ -305,7 +315,7 @@ private fun NoteCard(
     onStop: () -> Unit,
 ) {
     // A new run switches the card to its version.
-    var shown by rememberSaveable(clip.uri.toString(), lastRun) { mutableStateOf(lastRun ?: EngineChoice.WHISPER_Q8) }
+    var shown by rememberSaveable(clip.uri.toString(), lastRun) { mutableStateOf(lastRun ?: localEngine) }
     var showDetails by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     // The cloud sends other people's voices off the phone, so every note asks first. Without a
@@ -363,7 +373,7 @@ private fun NoteCard(
                 Box {
                     IconButton(onClick = { menuOpen = true }) { Icon(AppIcons.MoreVert, contentDescription = "More options") }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        for (engine in EngineChoice.entries) {
+                        for (engine in listOf(localEngine, EngineChoice.CLOUD, EngineChoice.ANDROID_SR)) {
                             DropdownMenuItem(
                                 text = { Text("Transcribe with ${engineLabel(engine, cloudProvider)}") },
                                 leadingIcon = {
@@ -400,7 +410,7 @@ private fun NoteCard(
 
             if (clip.readError == null) {
                 if (versions.isEmpty()) {
-                    EngineChooser(cloudProvider = cloudProvider, onChoose = transcribeWith)
+                    EngineChooser(localEngine = localEngine, cloudProvider = cloudProvider, onChoose = transcribeWith)
                 } else {
                     TranscriptBody(
                         transcript = transcript,
@@ -438,18 +448,22 @@ private fun NoteBadge(working: Boolean) {
 
 /**
  * The first choice for a new note: two large buttons, on this phone or in the cloud, and Android's
- * recognizer below them, smaller, for when Whisper is not wanted.
+ * recognizer below them, smaller, for when the local model is not wanted.
  */
 @Composable
-private fun EngineChooser(cloudProvider: CloudProvider?, onChoose: (EngineChoice) -> Unit) {
+private fun EngineChooser(
+    localEngine: EngineChoice,
+    cloudProvider: CloudProvider?,
+    onChoose: (EngineChoice) -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             BigChoice(
                 icon = AppIcons.Phone,
                 title = "Local",
-                subtitle = "Whisper, on this phone",
+                subtitle = "${localEngine.label}, on this phone",
                 primary = true,
-                onClick = { onChoose(EngineChoice.WHISPER_Q8) },
+                onClick = { onChoose(localEngine) },
                 modifier = Modifier.weight(1f),
             )
             BigChoice(
@@ -704,11 +718,49 @@ private val IntakeState.cloudProvider: CloudProvider?
 private fun SettingsSheet(
     state: IntakeState,
     cloud: CloudActions,
+    onExtraQualityModelChange: (Boolean) -> Unit,
+    onLanguageChange: (TranscriptionLanguage) -> Unit,
+    onCleanTranscriptsChange: (Boolean) -> Unit,
     onShowProfanityChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val saved = state.cloud?.takeIf { it.hasKey }
     var key by rememberSaveable { mutableStateOf("") }
+    var showLanguagePicker by rememberSaveable { mutableStateOf(false) }
+    var confirmExtraQuality by remember { mutableStateOf(false) }
+
+    if (showLanguagePicker) {
+        LanguagePickerDialog(
+            current = state.language,
+            onSelect = { language ->
+                onLanguageChange(language)
+                showLanguagePicker = false
+            },
+            onDismiss = { showLanguagePicker = false },
+        )
+    }
+    if (confirmExtraQuality) {
+        AlertDialog(
+            onDismissRequest = { confirmExtraQuality = false },
+            title = { Text("Switch to the 2B model?") },
+            text = {
+                Text(
+                    "Cohere 2 (2B) can be more accurate on noisy or heavily accented speech, " +
+                        "but it weighs 2.35 GB (vs. 528 MB for Nano) and runs about 2.5× slower. " +
+                        "Once downloaded, Nano is removed to save space.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmExtraQuality = false
+                    onExtraQualityModelChange(true)
+                }) { Text("Use 2B model") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmExtraQuality = false }) { Text("Cancel") }
+            },
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -721,7 +773,74 @@ private fun SettingsSheet(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp).navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            Text("On-device model", style = MaterialTheme.typography.titleLarge)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .toggleable(
+                        value = state.extraQualityModel,
+                        role = Role.Switch,
+                        onValueChange = { enabled ->
+                            if (enabled) confirmExtraQuality = true else onExtraQualityModelChange(false)
+                        },
+                    )
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("Extra quality (2B)", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Default is Cohere 2 Nano (528 MB, fast). On swaps to Cohere 2 (2B): 2.35 GB and ~2.5× slower; the unused model is deleted to save space.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = state.extraQualityModel, onCheckedChange = null)
+            }
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+
             Text("Transcripts", style = MaterialTheme.typography.titleLarge)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(onClick = { showLanguagePicker = true })
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("Language", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Applies to new transcriptions across all engines. Auto-detect lets Cohere 2 and Cloud detect spoken language automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    state.language.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.large)
+                    .toggleable(value = state.cleanTranscripts, role = Role.Switch, onValueChange = onCleanTranscriptsChange)
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 16.dp)) {
+                    Text("Clean transcripts", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Removes fillers, repetitions and false starts. Off keeps verbatim speech. Applies to local transcription.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = state.cleanTranscripts, onCheckedChange = null)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -734,7 +853,7 @@ private fun SettingsSheet(
                     Text("Show swear words", style = MaterialTheme.typography.bodyLarge)
                     Text(
                         "Off, Android's recognizer and Microsoft's cloud models replace them with asterisks. " +
-                            "Whisper and the other cloud services have no such setting. Applies to new transcriptions.",
+                            "Cohere 2 and the other cloud services have no such setting. Applies to new transcriptions.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -880,9 +999,46 @@ private fun ModelPicker(loaded: CloudModels.Loaded, current: String?, onSave: (S
 private fun rememberFullSheetState() =
     rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
 
+@Composable
+private fun LanguagePickerDialog(
+    current: TranscriptionLanguage,
+    onSelect: (TranscriptionLanguage) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Language") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                for (language in TranscriptionLanguage.entries) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.large)
+                            .selectable(selected = language == current, role = Role.RadioButton) {
+                                onSelect(language)
+                            }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = language == current, onClick = null)
+                        Text(
+                            text = if (language.isAuto) language.label else "${language.label} (${language.code})",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.padding(start = 12.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
 private fun engineLabel(engine: EngineChoice, cloud: CloudProvider?): String = when (engine) {
-    EngineChoice.WHISPER_Q8 -> "Whisper"
-    EngineChoice.ANDROID_SR -> "Android's recognizer"
+    EngineChoice.COHERE2_NANO, EngineChoice.COHERE2_2B, EngineChoice.ANDROID_SR -> engine.label
     EngineChoice.CLOUD -> "Cloud" + (cloud?.let { " · ${it.label}" } ?: "")
 }
 

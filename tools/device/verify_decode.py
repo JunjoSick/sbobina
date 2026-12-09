@@ -65,7 +65,12 @@ def tap(nodes, text):
 
 
 # The button on a new note's card that starts each engine.
-ENGINE_BUTTONS = {"whisper-q8": "Local", "cloud": "Cloud", "android-sr": "Use Android's recognizer"}
+ENGINE_BUTTONS = {
+    "cohere2-nano": "Local",
+    "cohere2-2b": "Local",
+    "cloud": "Cloud",
+    "android-sr": "Use Android's recognizer",
+}
 
 
 def start_transcription(engine, timeout=30):

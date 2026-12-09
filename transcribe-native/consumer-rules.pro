@@ -1,0 +1,2 @@
+-keep class dev.junjo.eztranscribe.transcribe.TranscribeNative { *; }
+-keep interface dev.junjo.eztranscribe.transcribe.TranscribeNative$Listener { *; }

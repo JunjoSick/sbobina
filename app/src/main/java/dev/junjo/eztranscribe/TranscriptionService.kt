@@ -20,7 +20,7 @@ data class ForegroundWork(val title: String, val text: String, val percent: Int?
 
 /**
  * Keeps the app running while a transcription is under way, so leaving the app does not freeze it:
- * without this, Android's cached-app freezer suspended a Whisper run the moment the screen went to
+ * without this, Android's cached-app freezer suspended a local run the moment the screen went to
  * another app. It does no work itself and exists only while TranscriptionHub has a job running.
  */
 class TranscriptionService : Service() {

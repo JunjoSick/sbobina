@@ -1,12 +1,13 @@
-# Sbobina — WhatsApp Italian Transcriber
+# Sbobina — On-Device Voice Note Transcriber
 
 The name comes from *sbobinare*, Italian for transcribing a recording (originally, off a tape reel).
 The package stays `dev.junjo.eztranscribe`, the name it had for an hour; Android identifies an app
 by its package, so changing it again would mean reinstalling as a new app.
 
-Android app that takes a voice note from any messaging app through the share sheet and returns an
-Italian transcript. Three on-device engines get benchmarked against each other; a paid cloud engine
-is the fallback. Full plan: [Build Plan](https://claude.ai/artifact/35Qw9Z69JBh529LGjbNof2).
+Android app that takes a voice note from any messaging app through the share sheet and returns a
+transcript using Cohere Transcribe 2 locally on the phone (14 languages + auto-detect, Italian by
+default), with Android's recognizer as fallback and a paid cloud engine on request. Full plan:
+[Build Plan](https://claude.ai/artifact/35Qw9Z69JBh529LGjbNof2).
 
 ## Install
 
@@ -17,8 +18,8 @@ On the phone, the badge opens Obtainium with Sbobina's address already filled in
 Releases are on [GitHub](https://github.com/JunjoSick/sbobina/releases), each with the APK attached.
 To install and get updates, add the app in [Obtainium](https://github.com/ImranR98/Obtainium):
 *Add app* → `https://github.com/JunjoSick/sbobina` → *Add*. Obtainium checks the releases and
-offers each new one. Android 13 or later, arm64 only; Whisper's model (874 MB) downloads on first
-use.
+offers each new one. Android 13 or later, arm64 only; Cohere 2 Nano (528 MB) downloads on first
+use (an optional *Extra quality (2B)* toggle in Settings swaps it for the 2.35 GB 2B model).
 
 **0.7.0 changed the signing key.** Up to 0.6.0, releases were signed with the debug key of the PC
 that built them; from 0.7.0 they are signed on GitHub with Sbobina's own release key. Android will
@@ -30,17 +31,22 @@ place.
 
 - Tidy up the interface.
 - Audio–text sync: play the note with the words highlighted as they are spoken, and jump to a word,
-  so uncertain passages can be checked by ear. whisper.cpp already reports segment and token
-  timestamps, and per-token probabilities could flag the uncertain words to check.
+  so uncertain passages can be checked by ear. Cohere Transcribe 2 already reports 10 ms word-level
+  timestamps on every run (`TranscriptionResult.words`).
+- Pipelined chunking for long notes (>35 s): decode chunk *k* on 1 thread while encoding chunk
+  *k+1* on 4–5 threads using two `transcribe_model` instances (0.x does not allow concurrent compute
+  on one model). Because weights are `CPU_Mapped` (mmap'd without `CPU_REPACK`), both instances
+  share one copy in the OS page cache and only duplicate working/KV buffers (~30–60 ms to open),
+  potentially cutting ~25% off multi-minute notes (~13 s on 3:04, ~14× RT) if dogfooding long notes
+  ever warrants the extra complexity.
 
 ## Status
 
 **Local or Cloud, chosen per note; transcripts kept in a deletable history.** A shared note offers
-two large buttons: *Local* (Whisper q8 on the phone, which on real WhatsApp notes is as fast as
-Android's recognizer and markedly more accurate) and *Cloud*. Android's recognizer sits below them
-as a smaller option, and also stands in automatically when Whisper cannot run. Transcription
-carries on with the app in the background. The interface is Material 3 Expressive. Phases 5 and 6 (the bench) were skipped once the four real notes
-settled the choice of engine.
+two large buttons: *Local* (Cohere Transcribe 2 Nano on the phone, with an optional *Extra quality
+(2B)* toggle in Settings that swaps the model on disk) and *Cloud*. Android's recognizer sits below
+them as a smaller option, and also stands in automatically when the local model cannot run.
+Transcription carries on with the app in the background. The interface is Material 3 Expressive.
 
 | Phase | What | State |
 | --- | --- | --- |
@@ -57,13 +63,14 @@ settled the choice of engine.
 
 - JDK 21 from Android Studio: `C:\Program Files\Android\Android Studio\jbr`
 - Android SDK: `C:\Users\gangi\AppData\Local\Android\Sdk` (also in `local.properties`)
-- NDK 30.0.16248370 and CMake 3.31.6, for whisper.cpp (install both from Android Studio's SDK
-  Manager). If SDK downloads hang at 0 bytes, check AdGuard or any other filter: it blocked
-  `dl.google.com` here.
+- NDK 30.0.16248370 and CMake 3.31.6, for `transcribe.cpp` (`:transcribe-native`; install both from
+  Android Studio's SDK Manager). If SDK downloads hang at 0 bytes, check AdGuard or any other
+  filter: it blocked `dl.google.com` here.
 - Gradle 9.6.1 via the wrapper, AGP 9.3.1, Kotlin through AGP's built-in support
 - `compileSdk = 37`, `targetSdk = 36`, `minSdk = 33` (API 33 is where the on-device
   `SpeechRecognizer` audio-source route phase 3 needs begins)
-- whisper.cpp v1.9.5, vendored in `third_party/whisper.cpp`
+- `handy-computer/transcribe.cpp` v0.6.0, vendored in `third_party/transcribe.cpp` (replaces
+  `whisper.cpp`, removed once Cohere 2 Nano beat Whisper q8 by 4–5× on speed and accuracy)
 - Models are not in the repository. The app downloads them on first use; for development they can
   be fetched into `models/` (git-ignored) and pushed to the phone. See Phase 4.
 
@@ -246,7 +253,56 @@ segments instead of being thrown away. Checked on the Pixel: the silent test ton
 with *No speech recognised in this note.* The trailing-silence case has not been reproduced on a
 real note.
 
-## Phase 4: whisper.cpp (`whisper-q5`, `whisper-q8`)
+## Cohere Transcribe 2 (`cohere2-nano`, `cohere2-2b`)
+
+`CohereEngine` runs Cohere Transcribe 2 (Apache 2.0) on the CPU via a trimmed copy of
+`handy-computer/transcribe.cpp` (`:transcribe-native`, `libtranscribe_cohere.so`):
+
+- **Models.** Default is **Cohere 2 Nano `Q8_0`** (456M, 528 MB). Settings offers an **Extra quality
+  (2B)** toggle (with a size/speed warning) that swaps to **Cohere 2 `Q8_0`** (2.1B, 2.35 GB) and
+  removes the inactive model once the replacement passes SHA-256 verification. Upgrading from 0.7.0
+  automatically deletes retired Whisper and Silero VAD files (875 MB).
+- **Features.** All 14 Cohere languages plus `Auto-detect` (Italian default), **Clean transcripts**
+  (on by default; off keeps verbatim speech), and 10 ms word timestamps. Long notes (>35 s) split at
+  quiet energy valleys so progress and partial text stream chunk by chunk.
+- **Build & threading.** Compiled for `armv8.2-a+dotprod+fp16` (omitting `+i8mm` so ggml keeps
+  tinyBLAS's ARM dotprod `Q8_0` kernels active on mmap'd GGUFs), always optimised, without OpenMP,
+  arm64 only, and 16 KB page-aligned. Encoder and decoder switch thread counts at every chunk
+  boundary: **4 encoder threads** (avoids spilling onto a little A520 core when `TranscriptionService`
+  moves to `/foreground` with `Cpus_allowed_list` `0-6`, which removes the Prime X4 and doubled
+  6-thread encode time from 11.9 s to 22.5 s) and **1 decoder thread for Nano** (beats 2 threads in
+  both foreground — 5.0 s vs. 6.2 s — and background without the X4 — 6.3 s vs. 7.8 s) / **2 decoder
+  threads for 2B**.
+- **Caching.** Weights are memory-mapped read-only (`CPU_Mapped`). `LocalModelCache` keeps the
+  loaded model warm for 5 idle minutes so back-to-back voice notes skip loading, ignores
+  `TRIM_MEMORY_UI_HIDDEN` (switching back to WhatsApp), and unloads immediately on real memory
+  pressure (`TRIM_MEMORY_BACKGROUND`+ / `onLowMemory`).
+
+| Model | Size | SHA-256 |
+| --- | --- | --- |
+| `cohere-transcribe-2.0-nano-Q8_0.gguf` (default) | 528 MB | `2afb16bce03e…` |
+| `cohere-transcribe-2.0-Q8_0.gguf` (Extra quality) | 2.35 GB | `5541edf296d1…` |
+
+### Results on the Pixel 10 (CPU)
+
+| Clip | Engine | Mode / threads | Wall time | Speed | Strict WER |
+| --- | --- | --- | --- | --- | --- |
+| `short_it` (7.2 s) | **Cohere 2 Nano** | FG, 4/4, `it` clean | **1.01 s** | **7.1× RT** | 0.0% |
+| `short_it` (7.2 s) | Cohere 2 (2B) | FG, 4/4, `it` clean | 2.68 s | 2.7× RT | 0.0% |
+| `short_it` (7.2 s) | Whisper q8 *(retired)* | FG, 6, `it` + VAD | 9.14 s | 0.79× RT | 0.0% |
+| `full_it` (3:04) | **Cohere 2 Nano** | FG (`/top-app`, `0-7`), 6/1 | **16.7 s** | **11.0× RT** | 1.3%* |
+| `full_it` (3:04) | **Cohere 2 Nano** | **BG (`HOME`, `0-6`), 4/1 (default)** | **19.0 s** | **9.7× RT** | 1.3%* |
+| `full_it` (3:04) | Cohere 2 Nano | BG (`HOME`, `0-6`), 6/1 | 30.0 s | 6.1× RT | 1.3%* |
+| `full_it` (3:04) | Cohere 2 (2B) | FG, 6/6, `it` verbatim | 66.8 s | 2.75× RT | 1.3%* |
+| `full_it` (3:04) | Cohere 2 (2B) | FG, 6/6, `auto` clean | 68.3 s | 2.69× RT | 1.3%* |
+| `full_it` (3:04) | Whisper q8 *(retired)* | FG, 6, `it` + VAD | 133.4 s | 1.38× RT | 2.1% |
+| `roomtone_20s` (20 s) | **Cohere 2 Nano** | `it` / `auto`, no VAD | **1.9–2.4 s** | 0 words | pass |
+| `roomtone_20s` (20 s) | Cohere 2 (2B) | `it` / `auto`, no VAD | 6.7–7.5 s | 0 words | pass |
+
+\* Every Cohere 2 diff on `full_it` is digit formatting (`4729`, `650`, `4` vs. spelled-out words);
+zero actual word errors.
+
+## Phase 4 (retired): whisper.cpp (`whisper-q5`, `whisper-q8`)
 
 `WhisperEngine` runs whisper.cpp large-v3-turbo on the CPU through a small JNI bridge
 (`app/src/main/cpp/whisper_jni.c`), modelled on whisper.cpp's Android example:
@@ -478,5 +534,8 @@ Debug builds accept these extras on the share intent; release builds ignore them
 - `--es dev.junjo.eztranscribe.ENGINE <id>`
 - `--ef dev.junjo.eztranscribe.FEED_SPEED <speed>`
 - `--ei dev.junjo.eztranscribe.THREADS <n>`
+- `--ei dev.junjo.eztranscribe.DECODE_THREADS <n>`
+- `--es dev.junjo.eztranscribe.LANGUAGE <code|auto>`
+- `--es dev.junjo.eztranscribe.STYLE <clean|verbatim>`
 
 Use the phone's stable mDNS serial (`adb mdns services`) rather than `ip:port`, which changes.
