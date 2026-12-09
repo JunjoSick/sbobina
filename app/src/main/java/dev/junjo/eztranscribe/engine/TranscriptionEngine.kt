@@ -8,7 +8,7 @@ package dev.junjo.eztranscribe.engine
  */
 interface TranscriptionEngine {
 
-    /** Stable id, used in the bench CSV: "android-sr", "whisper-q8", "cloud". */
+    /** Stable id, used in logs and history: "cohere2-nano", "cohere2-2b", "cloud", "android-sr". */
     val id: String
 
     /**
@@ -30,7 +30,7 @@ interface TranscriptionEngine {
 
 /** What preparing an engine is doing; a first model download can take minutes. */
 data class PrepareProgress(
-    /** What is happening, for the screen: "Downloading the Whisper model". */
+    /** What is happening, for the screen: "Downloading the Cohere 2 Nano model". */
     val activity: String,
     /** 0 to 1 when the step can say how far it is, null when it cannot. */
     val fraction: Float?,

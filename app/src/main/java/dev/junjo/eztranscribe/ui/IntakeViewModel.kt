@@ -24,7 +24,7 @@ class IntakeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectEngine(choice: EngineChoice) = hub.selectEngine(choice)
 
-    fun setLocalEngine(choice: EngineChoice) = hub.setLocalEngine(choice)
+    fun setExtraQualityModel(enabled: Boolean) = hub.setExtraQualityModel(enabled)
 
     fun setLanguage(language: TranscriptionLanguage) = hub.setLanguage(language)
 

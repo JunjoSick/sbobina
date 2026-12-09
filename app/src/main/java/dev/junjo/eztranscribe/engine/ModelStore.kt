@@ -25,65 +25,72 @@ data class ModelFile(
 )
 
 object Models {
-    private const val WHISPER_CPP = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
     private const val COHERE2_NANO_REPO = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main"
     private const val COHERE2_2B_REPO = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main"
 
-    // Sizes and SHA-256 from Hugging Face's own LFS metadata for these files. q5_0 was dropped: on
-    // this chip it was slower than q8_0 (ggml has repacked int8 kernels only for q8_0).
-    val WHISPER_TURBO_Q8 = ModelFile(
-        fileName = "ggml-large-v3-turbo-q8_0.bin",
-        url = "$WHISPER_CPP/ggml-large-v3-turbo-q8_0.bin",
-        bytes = 874_188_075L,
-        sha256 = "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
-        label = "Whisper model (q8)",
-    )
-    val SILERO_VAD = ModelFile(
-        fileName = "ggml-silero-v6.2.0.bin",
-        url = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin",
-        bytes = 885_098L,
-        sha256 = "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
-        label = "voice detection model",
-    )
+    // Sizes and SHA-256 from Hugging Face's own LFS metadata for these files.
     val COHERE2_NANO_Q8 = ModelFile(
         fileName = "cohere-transcribe-2.0-nano-Q8_0.gguf",
         url = "$COHERE2_NANO_REPO/cohere-transcribe-2.0-nano-Q8_0.gguf",
         bytes = 527_797_280L,
         sha256 = "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
-        label = "Cohere 2 Nano model (q8)",
+        label = "Cohere 2 Nano model",
     )
     val COHERE2_2B_Q8 = ModelFile(
         fileName = "cohere-transcribe-2.0-Q8_0.gguf",
         url = "$COHERE2_2B_REPO/cohere-transcribe-2.0-Q8_0.gguf",
         bytes = 2_352_361_856L,
         sha256 = "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
-        label = "Cohere 2 (2B) model (q8)",
+        label = "Cohere 2 (2B) model",
     )
 
-    val ALL = listOf(WHISPER_TURBO_Q8, SILERO_VAD, COHERE2_NANO_Q8, COHERE2_2B_Q8)
+    val ALL = listOf(COHERE2_NANO_Q8, COHERE2_2B_Q8)
+
+    /** The inactive local model to remove when swapping between Nano and 2B on disk. */
+    fun other(model: ModelFile): ModelFile =
+        if (model == COHERE2_2B_Q8) COHERE2_NANO_Q8 else COHERE2_2B_Q8
 }
 
 /**
  * Keeps model files in app-private storage. Downloads resume where they stopped: large files from
- * Hugging Face's CDN were cut off mid-transfer more than once during development, and starting a
- * 874 MB download over each time would make the first run unbearable.
+ * Hugging Face's CDN can drop mid-transfer, and starting a multi-hundred-megabyte download over
+ * each time would make the first run unbearable.
  */
-class ModelStore(context: Context) {
+class ModelStore internal constructor(private val dir: File) {
 
-    private val dir = File(context.filesDir, "models")
+    constructor(context: Context) : this(File(context.filesDir, "models"))
 
     /**
-     * Deletes anything in the models folder that no current model owns, such as the q5 model
-     * earlier versions downloaded (574 MB). Partial downloads of current models are kept.
+     * Deletes anything in the models folder not owned by [keep], such as Whisper and Silero VAD
+     * left behind by earlier versions or the inactive Cohere 2 model after a swap.
      */
-    fun removeUnused(): Long {
-        val owned = Models.ALL.flatMap { listOf(it.fileName, it.fileName + ".verified", it.fileName + ".part") }.toSet()
+    fun removeUnused(keep: Collection<ModelFile> = Models.ALL): Long {
+        val owned = keep.flatMap { listOf(it.fileName, it.fileName + ".verified", it.fileName + ".part") }.toSet()
         var freed = 0L
         dir.listFiles()?.filter { it.name !in owned }?.forEach { file ->
             val size = file.length()
             if (file.delete()) freed += size
         }
         return freed
+    }
+
+    /** Deletes [model]'s weights, verification marker and any partial download. */
+    fun delete(model: ModelFile): Long {
+        var freed = 0L
+        for (name in listOf(model.fileName, model.fileName + ".verified", model.fileName + ".part")) {
+            val file = File(dir, name)
+            val size = file.length()
+            if (file.delete()) freed += size
+        }
+        return freed
+    }
+
+    /** Whether downloading [model] would fail the free-space check without freeing space first. */
+    fun needsSpaceToDownload(model: ModelFile): Boolean {
+        dir.mkdirs()
+        val part = File(dir, model.fileName + ".part")
+        val needed = (model.bytes - part.length()).coerceAtLeast(0L)
+        return dir.usableSpace < needed + FREE_SPACE_MARGIN
     }
 
     /** Downloaded and verified already: [ensure] would return at once, without network or hashing. */

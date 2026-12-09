@@ -1,9 +1,11 @@
 package dev.junjo.eztranscribe.ui
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.SystemClock
@@ -21,18 +23,19 @@ import dev.junjo.eztranscribe.engine.CloudModel
 import dev.junjo.eztranscribe.engine.CloudProvider
 import dev.junjo.eztranscribe.engine.CloudSettingsStore
 import dev.junjo.eztranscribe.engine.CohereEngine
+import dev.junjo.eztranscribe.engine.LocalModelCache
 import dev.junjo.eztranscribe.engine.ModelFile
 import dev.junjo.eztranscribe.engine.ModelStore
 import dev.junjo.eztranscribe.engine.Models
 import dev.junjo.eztranscribe.engine.TranscriptionEngine
 import dev.junjo.eztranscribe.engine.TranscriptionLanguage
-import dev.junjo.eztranscribe.engine.WhisperEngine
 import dev.junjo.eztranscribe.history.HistoryEntry
 import dev.junjo.eztranscribe.history.HistoryStore
 import dev.junjo.eztranscribe.share.ShareIntake
 import dev.junjo.eztranscribe.share.SharedClip
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -52,31 +55,22 @@ import java.util.UUID
 import kotlin.math.roundToInt
 
 /**
- * The engines a note can be transcribed with. Whisper q8 and Cohere Transcribe 2 (Nano and 2B)
- * run locally on the phone; whichever one is picked in Settings backs the primary "Local" button,
- * and every engine stays reachable from a note's overflow menu for side-by-side comparison.
- * Android's recognizer is the fallback, both automatic (when a local model cannot run) and on
- * request.
+ * The engines a note can be transcribed with. Cohere Transcribe 2 runs locally on the phone (Nano
+ * by default, or 2B when Extra quality is enabled in Settings); Android's recognizer is the
+ * fallback, both automatic (when the local model cannot run) and on request.
  */
 enum class EngineChoice(
     val id: String,
     val localModel: ModelFile?,
-    val needsVad: Boolean,
     val label: String,
-    val subtitle: String,
 ) {
-    WHISPER_Q8("whisper-q8", Models.WHISPER_TURBO_Q8, needsVad = true, label = "Whisper", subtitle = "large-v3-turbo · 874 MB"),
-    COHERE2_NANO("cohere2-nano", Models.COHERE2_NANO_Q8, needsVad = false, label = "Cohere 2 Nano", subtitle = "456M · 528 MB · 10 ms word timing"),
-    COHERE2_2B("cohere2-2b", Models.COHERE2_2B_Q8, needsVad = false, label = "Cohere 2 (2B)", subtitle = "2.1B · 2.35 GB · 10 ms word timing"),
-    CLOUD("cloud", null, needsVad = false, label = "Cloud", subtitle = ""),
-    ANDROID_SR("android-sr", null, needsVad = false, label = "Android's recognizer", subtitle = ""),
+    COHERE2_NANO("cohere2-nano", Models.COHERE2_NANO_Q8, label = "Cohere 2 Nano"),
+    COHERE2_2B("cohere2-2b", Models.COHERE2_2B_Q8, label = "Cohere 2 (2B)"),
+    CLOUD("cloud", null, label = "Cloud"),
+    ANDROID_SR("android-sr", null, label = "Android's recognizer"),
     ;
 
     val isLocalModel: Boolean get() = localModel != null
-
-    companion object {
-        val LOCAL_MODELS = listOf(WHISPER_Q8, COHERE2_NANO, COHERE2_2B)
-    }
 }
 
 /** A local model fetched in the background while android-sr covers for it. */
@@ -104,9 +98,9 @@ data class IntakeState(
     val decodes: Map<String, DecodeState> = emptyMap(),
     /** The URI string of the clip whose decoded WAV is playing, if any. */
     val playing: String? = null,
-    val engine: EngineChoice = EngineChoice.WHISPER_Q8,
-    /** Which on-device model the primary "Local" button runs. */
-    val localEngine: EngineChoice = EngineChoice.WHISPER_Q8,
+    val engine: EngineChoice = EngineChoice.COHERE2_NANO,
+    /** Which on-device model the primary "Local" button runs (Nano by default, or 2B). */
+    val localEngine: EngineChoice = EngineChoice.COHERE2_NANO,
     /** Keyed by [transcriptKey], so one note keeps a transcript per engine for comparison. */
     val transcripts: Map<String, TranscribeState> = emptyMap(),
     val modelDownload: ModelDownload? = null,
@@ -128,7 +122,9 @@ data class IntakeState(
      * Android's recognizer, and Azure behind OpenRouter's Microsoft models. On by default.
      */
     val showProfanity: Boolean = true,
-)
+) {
+    val extraQualityModel: Boolean get() = localEngine == EngineChoice.COHERE2_2B
+}
 
 fun transcriptKey(clip: SharedClip, engine: EngineChoice) = "${clip.uri}#${engine.id}"
 
@@ -227,15 +223,20 @@ class TranscriptionHub private constructor(private val application: Application)
      */
     private var feedSpeed = DEFAULT_FEED_SPEED
 
-    /** Whisper threads: one per fast core. On a 3-minute note, 6 beat 4 by 13% (q5). */
-    private var whisperThreads = DEFAULT_WHISPER_THREADS
+    /** On-device inference threads: one per fast core on Tensor G5. */
+    private var localThreads = DEFAULT_LOCAL_THREADS
     private val debuggable = application.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    /** True when a debug bench intent picked the engine, so we leave both models intact on disk. */
+    private var debugEngineOverride = false
 
     init {
         publishCloudSummary()
-        val savedLocal = transcriptPrefs.getString(PREF_LOCAL_ENGINE, null)
-            ?.let { id -> EngineChoice.LOCAL_MODELS.firstOrNull { it.id == id } }
-            ?: EngineChoice.WHISPER_Q8
+        val extraQuality = if (transcriptPrefs.contains(PREF_EXTRA_QUALITY)) {
+            transcriptPrefs.getBoolean(PREF_EXTRA_QUALITY, false)
+        } else {
+            transcriptPrefs.getString(PREF_LOCAL_ENGINE, null) == EngineChoice.COHERE2_2B.id
+        }
+        val savedLocal = if (extraQuality) EngineChoice.COHERE2_2B else EngineChoice.COHERE2_NANO
         val savedLanguage = TranscriptionLanguage.fromCode(transcriptPrefs.getString(PREF_LANGUAGE, null))
             ?: TranscriptionLanguage.DEFAULT
         _state.update {
@@ -255,7 +256,12 @@ class TranscriptionHub private constructor(private val application: Application)
                 // Earlier versions kept loose copies here; the history file is now the only copy.
                 File(application.filesDir, "transcripts").deleteRecursively()
                 File(application.filesDir, "decoded").deleteRecursively()
-                val freed = ModelStore(application).removeUnused()
+                val store = ModelStore(application)
+                val activeModel = savedLocal.localModel!!
+                // Always clear retired models (e.g. Whisper + Silero VAD from 0.7.0). In release
+                // builds, also sweep the inactive Cohere 2 model once the active one is ready.
+                val keep = if (!debuggable && store.isReady(activeModel)) listOf(activeModel) else Models.ALL
+                val freed = store.removeUnused(keep)
                 if (freed > 0) Log.i(TAG, "removed unused model files: ${freed / 1_000_000} MB")
             }
         }
@@ -265,6 +271,22 @@ class TranscriptionHub private constructor(private val application: Application)
                 TranscriptionService.sync(application, work, announceWhenDone = visibleScreens == 0)
             }
         }
+        // Let Android reclaim the cached model immediately under real memory pressure while keeping
+        // it warm across normal app switches back to WhatsApp for the next voice note.
+        application.registerComponentCallbacks(
+            object : ComponentCallbacks2 {
+                override fun onTrimMemory(level: Int) {
+                    LocalModelCache.onTrimMemory(level)
+                }
+
+                override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+                @Deprecated("Deprecated in Java")
+                override fun onLowMemory() {
+                    LocalModelCache.releaseIfIdle()
+                }
+            },
+        )
     }
 
     fun screenStarted() {
@@ -303,9 +325,10 @@ class TranscriptionHub private constructor(private val application: Application)
             @Suppress("DEPRECATION")
             (extras?.get(EXTRA_FEED_SPEED) as? Number)?.let { feedSpeed = it.toDouble() }
             @Suppress("DEPRECATION")
-            (extras?.get(EXTRA_THREADS) as? Number)?.let { whisperThreads = it.toInt() }
+            (extras?.get(EXTRA_THREADS) as? Number)?.let { localThreads = it.toInt() }
             extras?.getString(EXTRA_ENGINE)?.let { id ->
                 EngineChoice.entries.firstOrNull { it.id == id }?.let { choice ->
+                    debugEngineOverride = true
                     selectEngine(choice)
                     if (choice.isLocalModel) _state.update { it.copy(localEngine = choice) }
                 }
@@ -341,11 +364,34 @@ class TranscriptionHub private constructor(private val application: Application)
         _state.update { it.copy(engine = choice) }
     }
 
-    /** Picks which local model the primary "Local" button uses on new notes. */
-    fun setLocalEngine(choice: EngineChoice) {
-        if (!choice.isLocalModel) return
-        transcriptPrefs.edit().putString(PREF_LOCAL_ENGINE, choice.id).apply()
+    /**
+     * Toggles between Cohere 2 Nano (528 MB, default) and Cohere 2 (2B, 2.35 GB), swapping the
+     * model files on disk so only one stays installed once the replacement is verified.
+     */
+    fun setExtraQualityModel(enabled: Boolean) {
+        val choice = if (enabled) EngineChoice.COHERE2_2B else EngineChoice.COHERE2_NANO
+        val target = choice.localModel ?: return
+        val inactive = Models.other(target)
+        debugEngineOverride = false
+        transcriptPrefs.edit().putBoolean(PREF_EXTRA_QUALITY, enabled).apply()
         _state.update { it.copy(engine = choice, localEngine = choice) }
+
+        val previous = modelDownloadJob
+        previous?.cancel()
+        modelDownloadJob = null
+        _state.update { it.copy(modelDownload = null) }
+        LocalModelCache.releaseIfIdle()
+
+        val store = ModelStore(application)
+        if (store.isReady(target)) {
+            scope.launch(Dispatchers.IO) {
+                previous?.join()
+                val freed = store.delete(inactive)
+                if (freed > 0) Log.i(TAG, "removed swapped-out model ${inactive.fileName}: ${freed / 1_000_000} MB")
+            }
+        } else {
+            downloadInBackground(choice, target, swapOut = inactive, after = previous)
+        }
     }
 
     /** Applies to transcriptions started from now on; finished ones keep the text they got. */
@@ -408,7 +454,7 @@ class TranscriptionHub private constructor(private val application: Application)
 
     /**
      * One tap: decodes first when needed, then transcribes, reporting progress throughout. The
-     * result is filed under the chosen engine even when android-sr stood in for Whisper.
+     * result is filed under the chosen engine even when android-sr stood in for the local model.
      */
     fun transcribe(clip: SharedClip, choice: EngineChoice = _state.value.engine) {
         val key = transcriptKey(clip, choice)
@@ -448,10 +494,11 @@ class TranscriptionHub private constructor(private val application: Application)
     ): TranscribeState.Done {
         val model = choice.localModel ?: return runEngine(clip, choice, audio, key, note = null)
         val app = application
-        val ready = if (choice.needsVad) WhisperEngine.isReady(app, model) else CohereEngine.isReady(app, model)
+        val ready = CohereEngine.isReady(app, model)
 
         if (!ready) {
-            downloadInBackground(choice, model)
+            val swapOut = if (debugEngineOverride) null else Models.other(model)
+            downloadInBackground(choice, model, swapOut = swapOut)
             return runEngine(
                 clip, EngineChoice.ANDROID_SR, audio, key,
                 note = "${choice.label}'s model is still downloading, so android-sr transcribed this note.",
@@ -520,37 +567,64 @@ class TranscriptionHub private constructor(private val application: Application)
         }
     }
 
-    /** Fetches [model] (and Silero VAD when needed), once, showing progress in a banner. */
-    private fun downloadInBackground(choice: EngineChoice, model: ModelFile) {
+    /**
+     * Fetches [model] in the background with a progress banner. When [swapOut] is set, the inactive
+     * model is deleted once [model] is verified (or upfront if storage is too tight to hold both).
+     */
+    private fun downloadInBackground(
+        choice: EngineChoice,
+        model: ModelFile,
+        swapOut: ModelFile? = null,
+        after: Job? = null,
+    ) {
         if (modelDownloadJob?.isActive == true) return
         val store = ModelStore(application)
-        val files = if (choice.needsVad) listOf(model, Models.SILERO_VAD) else listOf(model)
-        modelDownloadJob = scope.launch {
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                for (file in files) {
-                    store.ensure(file) { progress ->
-                        _state.update {
-                            it.copy(modelDownload = ModelDownload(choice.label, progress.activity, progress.fraction))
+                after?.join()
+                if (swapOut != null) {
+                    withContext(Dispatchers.IO) {
+                        if (store.needsSpaceToDownload(model)) {
+                            val freed = store.delete(swapOut)
+                            if (freed > 0) Log.i(TAG, "freed ${freed / 1_000_000} MB before downloading ${model.fileName}")
                         }
                     }
                 }
-                _state.update { it.copy(modelDownload = null) }
+                store.ensure(model) { progress ->
+                    _state.update {
+                        it.copy(modelDownload = ModelDownload(choice.label, progress.activity, progress.fraction))
+                    }
+                }
+                if (swapOut != null) {
+                    withContext(Dispatchers.IO) {
+                        val freed = store.delete(swapOut)
+                        if (freed > 0) Log.i(TAG, "removed swapped-out model ${swapOut.fileName}: ${freed / 1_000_000} MB")
+                    }
+                }
+                if (modelDownloadJob === job) {
+                    _state.update { it.copy(modelDownload = null) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "background download of ${model.fileName} failed", e)
-                _state.update {
-                    it.copy(
-                        modelDownload = ModelDownload(
-                            choice.label,
-                            "${choice.label} download failed: ${describe(e)}",
-                            null,
-                            failed = true,
-                        ),
-                    )
+                if (modelDownloadJob === job) {
+                    _state.update {
+                        it.copy(
+                            modelDownload = ModelDownload(
+                                choice.label,
+                                "${choice.label} download failed: ${describe(e)}",
+                                null,
+                                failed = true,
+                            ),
+                        )
+                    }
                 }
             }
         }
+        modelDownloadJob = job
+        job.start()
     }
 
     fun play(clip: SharedClip) {
@@ -595,13 +669,11 @@ class TranscriptionHub private constructor(private val application: Application)
             EngineChoice.ANDROID_SR ->
                 AndroidSpeechEngine(app, feedSpeed, maskProfanity = !showProfanity, language = language) to
                     "fed at ${feedSpeed}× real time, ${language.code}"
-            EngineChoice.WHISPER_Q8 ->
-                WhisperEngine(app, Models.WHISPER_TURBO_Q8, choice.id, whisperThreads, language) to whisperSettings(language)
             EngineChoice.COHERE2_NANO ->
-                CohereEngine(app, Models.COHERE2_NANO_Q8, choice.id, whisperThreads, language, cleanTranscripts) to
+                CohereEngine(app, Models.COHERE2_NANO_Q8, choice.id, localThreads, language, cleanTranscripts) to
                     cohereSettings(language, cleanTranscripts)
             EngineChoice.COHERE2_2B ->
-                CohereEngine(app, Models.COHERE2_2B_Q8, choice.id, whisperThreads, language, cleanTranscripts) to
+                CohereEngine(app, Models.COHERE2_2B_Q8, choice.id, localThreads, language, cleanTranscripts) to
                     cohereSettings(language, cleanTranscripts)
             EngineChoice.CLOUD -> {
                 val settings = cloudStore.load()
@@ -610,11 +682,8 @@ class TranscriptionHub private constructor(private val application: Application)
         }
     }
 
-    private fun whisperSettings(language: TranscriptionLanguage) =
-        "$whisperThreads threads, ${language.code}, greedy, voice detection on"
-
     private fun cohereSettings(language: TranscriptionLanguage, clean: Boolean) =
-        "$whisperThreads threads, ${language.code}, ${if (clean) "clean" else "verbatim"}, word timestamps"
+        "$localThreads threads, ${language.code}, ${if (clean) "clean" else "verbatim"}, word timestamps"
 
     /** Decodes [clip] and keeps its audio, or publishes why not and returns null. */
     private suspend fun decodeAndKeep(clip: SharedClip, onProgress: (Float) -> Unit): DecodedAudio? {
@@ -733,7 +802,7 @@ class TranscriptionHub private constructor(private val application: Application)
         const val EXTRA_STYLE = "dev.junjo.eztranscribe.STYLE"
 
         /** The Tensor G5 has 1 + 5 fast cores and 2 slow ones; a slow core would hold the others up. */
-        const val DEFAULT_WHISPER_THREADS = 6
+        const val DEFAULT_LOCAL_THREADS = 6
 
         /**
          * Measured on a 3-minute Opus note: 1×, 2× and 3× give word-identical transcripts, 4× drops a
@@ -743,6 +812,7 @@ class TranscriptionHub private constructor(private val application: Application)
         const val DEFAULT_FEED_SPEED = 2.0
 
         private const val TAG = "Transcription"
+        private const val PREF_EXTRA_QUALITY = "extra_quality_model"
         private const val PREF_LOCAL_ENGINE = "local_engine"
         private const val PREF_LANGUAGE = "language"
         private const val PREF_CLEAN_TRANSCRIPTS = "clean_transcripts"

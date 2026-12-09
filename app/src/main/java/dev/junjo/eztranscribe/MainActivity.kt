@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
                         askForNotificationsOnce()
                         viewModel.transcribe(clip, engine)
                     },
-                    onLocalEngineChange = viewModel::setLocalEngine,
+                    onExtraQualityModelChange = viewModel::setExtraQualityModel,
                     onLanguageChange = viewModel::setLanguage,
                     onCleanTranscriptsChange = viewModel::setCleanTranscripts,
                     onShowProfanityChange = viewModel::setShowProfanity,

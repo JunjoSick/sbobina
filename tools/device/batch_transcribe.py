@@ -3,7 +3,7 @@ each against its ground truth.
 
 Usage: python batch_transcribe.py <clip on device> <ground truth .txt> <out dir> <audio s> <run>...
 where each <run> is an engine id with optional settings, for example:
-    android-sr:speed=2   whisper-q8:threads=6   cohere2-nano:threads=6,lang=it,style=clean   cohere2-2b:threads=6
+    android-sr:speed=2   cohere2-nano:threads=6,lang=it,style=clean   cohere2-2b:threads=6
 """
 import base64
 import re
@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from verify_decode import DEVICE_FILES, PKG, adb, shell, latest_transcript, start_transcription, tap, wait_for  # noqa: E402
+from verify_decode import DEVICE_FILES, PKG, adb, shell, latest_transcript, screen, start_transcription, tap, wait_for  # noqa: E402
 from verify_transcribe import align, normalise  # noqa: E402
 
 EXTRA = "dev.junjo.eztranscribe."
@@ -70,18 +70,33 @@ def run_once(clip, ref, out_dir, audio_s, engine, settings):
     start_transcription(engine)
 
     started = time.time()
-    # Model loading, and a first-run checksum of a 900 MB model, come before transcription starts.
-    # "Copy" appears with a finished transcript; the numbers come from the app's log line.
-    nodes = wait_for(["Copy", "Transcription failed"], int(audio_s * 3) + 240)
+    # Wait on the app's `Transcription:I done ...` log line rather than polling uiautomator for
+    # "Copy": long transcripts push "Copy" below the fold, and rapid uiautomator dumps flood logcat.
+    deadline = started + int(audio_s * 3) + 240
+    summary = None
+    failure = None
+    last_ui_check = started
+    while time.time() < deadline:
+        done = [line for line in shell("logcat -d -s Transcription:I ; true").splitlines() if "done engine=" in line]
+        if done:
+            summary = done[-1].split("done ", 1)[-1].strip()
+            time.sleep(0.5)
+            break
+        if time.time() - last_ui_check >= 10:
+            last_ui_check = time.time()
+            nodes = screen()
+            failure = next((t for t, _ in nodes if t.startswith("Transcription failed")), None)
+            if failure:
+                break
+        time.sleep(1.0)
     wall = time.time() - started
-    failure = next((t for t, _ in nodes if t.startswith("Transcription failed")), None)
     if failure:
         return {"run": f"{engine} {settings}", "failure": failure, "wall_s": round(wall, 1)}
-    done = shell("logcat -d -s Transcription:I ; true").strip().splitlines()
-    summary = done[-1].split("done ", 1)[-1] if done else "(no result line in the log)"
-    # Native engine timing breakdowns (encoder, decoder, per-run totals) for Whisper and Cohere 2.
-    timings = [line.split(": ", 1)[-1].strip() for line in shell("logcat -d -s whisper.cpp transcribe.cpp ; true").splitlines()
-               if " time = " in line or "system_info" in line or "CPU :" in line or "weights memory-mapped" in line]
+    if summary is None:
+        return {"run": f"{engine} {settings}", "failure": "timed out waiting for Transcription:I done", "wall_s": round(wall, 1)}
+    # Native engine timing breakdowns (encoder, decoder, totals) for Cohere Transcribe 2.
+    timings = [line.split(": ", 1)[-1].strip() for line in shell("logcat -d -s transcribe.cpp ; true").splitlines()
+               if " time = " in line or "weights memory-mapped" in line]
 
     stem = re.sub(r"[^A-Za-z0-9._-]", "_", clip.rsplit(".", 1)[0])
     transcript = latest_transcript()

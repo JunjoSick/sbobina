@@ -5,7 +5,7 @@ plugins {
 android {
     namespace = "dev.junjo.eztranscribe.transcribe"
     compileSdk = 37
-    // Match :app's NDK so both native libraries are 16 KB-aligned with the same toolchain.
+    // r30 builds 16 KB-aligned native libraries by default, which Android 15+ devices may require.
     ndkVersion = "30.0.16248370"
 
     defaultConfig {

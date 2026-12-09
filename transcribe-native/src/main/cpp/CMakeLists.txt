@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 project(transcribe_cohere C CXX)
 
-# Always build optimised, even for debug APK variants (same policy as :app's whisper.cpp build).
+# Always build optimised, even for debug APK variants.
 set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 
-# Keep ggml and transcribe.cpp symbols internal to libtranscribe_cohere.so so they cannot collide
-# with :app's libtranscribe_whisper.so in the same process, and ensure static archives are PIC.
+# Keep ggml and transcribe.cpp symbols internal to libtranscribe_cohere.so and ensure static
+# archives are PIC.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)

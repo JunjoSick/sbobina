@@ -6,8 +6,6 @@ plugins {
 android {
     namespace = "dev.junjo.eztranscribe"
     compileSdk = 37
-    // r30 builds 16 KB-aligned native libraries by default, which Android 15+ devices may require.
-    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "dev.junjo.eztranscribe"
@@ -19,16 +17,9 @@ android {
         versionName = "0.7.0"
 
         ndk {
-            // whisper.cpp is built for 64-bit ARM only: the target phone, and every phone fast
-            // enough to run large-v3-turbo usefully.
+            // Native transcription is built for 64-bit ARM only: the target phone, and every phone
+            // fast enough to run Cohere Transcribe 2 usefully.
             abiFilters += "arm64-v8a"
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.31.6"
         }
     }
 

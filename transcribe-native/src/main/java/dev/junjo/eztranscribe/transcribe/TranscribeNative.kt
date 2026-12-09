@@ -2,8 +2,8 @@ package dev.junjo.eztranscribe.transcribe
 
 /**
  * The JNI surface of `transcribe_jni.cpp` (wrapping `handy-computer/transcribe.cpp`).
- * Kept in its own library module (`libtranscribe_cohere.so`) with hidden symbol visibility so its
- * vendored `ggml` stays completely isolated from `:app`'s `whisper.cpp`.
+ * Kept in its own library module (`libtranscribe_cohere.so`) with hidden symbol visibility so only
+ * JNI entry points are exported.
  */
 object TranscribeNative {
 

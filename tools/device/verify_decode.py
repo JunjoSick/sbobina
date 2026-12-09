@@ -66,7 +66,6 @@ def tap(nodes, text):
 
 # The button on a new note's card that starts each engine.
 ENGINE_BUTTONS = {
-    "whisper-q8": "Local",
     "cohere2-nano": "Local",
     "cohere2-2b": "Local",
     "cloud": "Cloud",

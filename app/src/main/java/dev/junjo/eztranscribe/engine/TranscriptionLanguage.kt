@@ -1,12 +1,12 @@
 package dev.junjo.eztranscribe.engine
 
 /**
- * Languages supported across Cohere Transcribe 2 (all 14 + auto-detect), Whisper, Cloud and
- * Android's on-device recognizer. Italian remains the default so existing voice-note behaviour and
- * Italian bench fixtures stay unchanged out of the box.
+ * Languages supported across Cohere Transcribe 2 (all 14 + auto-detect), Cloud and Android's
+ * on-device recognizer. Italian remains the default so existing voice-note behaviour and Italian
+ * bench fixtures stay unchanged out of the box.
  */
 enum class TranscriptionLanguage(
-    /** Short code passed to Cohere 2, Whisper and cloud APIs ("auto" for automatic detection). */
+    /** Short code passed to Cohere 2 and cloud APIs ("auto" for automatic detection). */
     val code: String,
     /** Human-readable label shown in Settings. */
     val label: String,
