@@ -16,8 +16,8 @@ android {
         // Held one behind compileSdk: the app opts in to 37's runtime behaviour
         // only once there is something on a device to test it against.
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 8
+        versionName = "0.8.0"
 
         ndk {
             // Native transcription is built for 64-bit ARM only: the target phone, and every phone
