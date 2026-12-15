@@ -18,7 +18,7 @@ class IntakeViewModel(application: Application) : AndroidViewModel(application) 
 
     val state: StateFlow<IntakeState> = hub.state
 
-    fun onIntent(intent: Intent?) = hub.onIntent(intent)
+    fun onIntent(intent: Intent?, fromNewIntent: Boolean = false) = hub.onIntent(intent, fromNewIntent)
 
     fun decode(clip: SharedClip) = hub.decode(clip)
 

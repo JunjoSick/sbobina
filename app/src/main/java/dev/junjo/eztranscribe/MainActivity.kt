@@ -73,7 +73,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        viewModel.onIntent(intent)
+        setIntent(intent)
+        viewModel.onIntent(intent, fromNewIntent = true)
     }
 
     /** Asked the first time something is transcribed, not at launch, when the reason is clear. */

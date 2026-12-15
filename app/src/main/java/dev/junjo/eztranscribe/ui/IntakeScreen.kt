@@ -109,6 +109,19 @@ fun IntakeScreen(
     modifier: Modifier = Modifier,
 ) {
     var showHistory by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+    // A new share delivered to the reused singleTask activity should bring the user back to the
+    // notes list even if History or Settings was left open.
+    var lastHandledShare by rememberSaveable { mutableStateOf(state.shareEvent) }
+    var lastScrolledShare by rememberSaveable { mutableStateOf(state.shareEvent) }
+    LaunchedEffect(state.shareEvent) {
+        if (state.shareEvent != lastHandledShare) {
+            lastHandledShare = state.shareEvent
+            showHistory = false
+            showSettings = false
+        }
+    }
+
     if (showHistory) {
         HistoryScreen(
             entries = state.history,
@@ -129,7 +142,6 @@ fun IntakeScreen(
         onDispose { view.keepScreenOn = false }
     }
 
-    var showSettings by rememberSaveable { mutableStateOf(false) }
     if (showSettings) {
         SettingsSheet(
             state = state,
@@ -147,6 +159,17 @@ fun IntakeScreen(
     val clips = state.clips.asReversed()
     LaunchedEffect(state.clips.size) {
         if (state.clips.isNotEmpty()) listState.animateScrollToItem(0)
+    }
+    LaunchedEffect(state.shareEvent) {
+        if (state.shareEvent != lastScrolledShare) {
+            lastScrolledShare = state.shareEvent
+            val target = state.focusedUri ?: return@LaunchedEffect
+            val index = clips.indexOfFirst { it.uri.toString() == target }
+            if (index >= 0) {
+                val headerItems = (if (state.modelDownload != null) 1 else 0) + (if (state.probing > 0) 1 else 0)
+                listState.animateScrollToItem(headerItems + index)
+            }
+        }
     }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()

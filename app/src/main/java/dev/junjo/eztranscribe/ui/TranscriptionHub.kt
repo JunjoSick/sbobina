@@ -8,6 +8,7 @@ import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import dev.junjo.eztranscribe.ForegroundWork
@@ -94,6 +95,10 @@ sealed interface CloudModels {
 data class IntakeState(
     val clips: List<SharedClip> = emptyList(),
     val probing: Int = 0,
+    /** Incremented when a share intent arrives so an already-open screen returns to the notes list. */
+    val shareEvent: Int = 0,
+    /** URI string carried by the latest share event, so re-sharing an existing clip can focus it. */
+    val focusedUri: String? = null,
     /** Keyed by the clip's URI string. */
     val decodes: Map<String, DecodeState> = emptyMap(),
     /** The URI string of the clip whose decoded WAV is playing, if any. */
@@ -208,6 +213,12 @@ class TranscriptionHub private constructor(private val application: Application)
     /** Decoded WAVs for playback: a cache, emptied at each start, since the audio is private. */
     private val decodedDir = File(application.cacheDir, "decoded")
 
+    /** Local copies of shared `content://` clips for this session; previous sessions are wiped at start. */
+    private val sharedDir = File(application.cacheDir, "shared")
+    private val sessionId = UUID.randomUUID().toString()
+    private val sessionSharedDir = File(sharedDir, sessionId)
+    private val stagedFiles = mutableMapOf<String, File>()
+
     /** Decoded PCM, kept out of UI state; three minutes of 16 kHz audio is about 11 MB. */
     private val decodedAudio = mutableMapOf<String, DecodedAudio>()
     private val _state = MutableStateFlow(IntakeState())
@@ -255,6 +266,7 @@ class TranscriptionHub private constructor(private val application: Application)
             _state.update { it.copy(history = (it.history + history).distinctBy { e -> e.id }) }
             withContext(Dispatchers.IO) {
                 decodedDir.deleteRecursively()
+                ClipProbe.pruneOtherSessions(sharedDir, sessionId)
                 // Earlier versions kept loose copies here; the history file is now the only copy.
                 File(application.filesDir, "transcripts").deleteRecursively()
                 File(application.filesDir, "decoded").deleteRecursively()
@@ -319,10 +331,11 @@ class TranscriptionHub private constructor(private val application: Application)
         return null
     }
 
-    fun onIntent(intent: Intent?) {
+    fun onIntent(intent: Intent?, fromNewIntent: Boolean = false) {
+        if (intent == null || ShareIntake.isLaunchedFromHistory(intent.flags)) return
         // Lets the bench script choose engines and settings without a rebuild; release builds ignore it.
         if (debuggable) {
-            val extras = intent?.extras
+            val extras = intent.extras
             // `am start` sends --ef as a float, --ed as a double and --ei as an int; accept any.
             @Suppress("DEPRECATION")
             (extras?.get(EXTRA_FEED_SPEED) as? Number)?.let { feedSpeed = it.toDouble() }
@@ -347,14 +360,27 @@ class TranscriptionHub private constructor(private val application: Application)
                 }
             }
         }
-        val fresh = ShareIntake.urisFrom(intent).filter { handled.add(it.toString()) }
+        val uris = ShareIntake.urisFrom(intent)
+        if (uris.isEmpty()) return
+
+        val fresh = uris.filter { handled.add(it.toString()) }
+        if (fresh.isNotEmpty() || fromNewIntent) {
+            val focusUri = uris.last().toString()
+            _state.update {
+                it.copy(
+                    probing = it.probing + fresh.size,
+                    shareEvent = it.shareEvent + 1,
+                    focusedUri = focusUri,
+                )
+            }
+        }
         if (fresh.isEmpty()) return
 
-        _state.update { it.copy(probing = it.probing + fresh.size) }
         scope.launch {
             for (uri in fresh) {
-                val clip = probe.probe(uri, intent?.type)
-                _state.update { it.copy(clips = it.clips + clip, probing = it.probing - 1) }
+                val probed = probe.probe(uri, intent.type, sessionSharedDir)
+                probed.stagedFile?.let { stagedFiles[uri.toString()] = it }
+                _state.update { it.copy(clips = it.clips + probed.clip, probing = it.probing - 1) }
             }
         }
     }
@@ -696,9 +722,10 @@ class TranscriptionHub private constructor(private val application: Application)
     /** Decodes [clip] and keeps its audio, or publishes why not and returns null. */
     private suspend fun decodeAndKeep(clip: SharedClip, onProgress: (Float) -> Unit): DecodedAudio? {
         val key = clip.uri.toString()
+        val sourceUri = stagedFiles[key]?.takeIf { it.isFile }?.let(Uri::fromFile) ?: clip.uri
         setDecode(key, DecodeState.Running())
         return try {
-            val audio = decoder.decode(clip.uri) { fraction ->
+            val audio = decoder.decode(sourceUri) { fraction ->
                 setDecode(key, DecodeState.Running(fraction))
                 onProgress(fraction)
             }

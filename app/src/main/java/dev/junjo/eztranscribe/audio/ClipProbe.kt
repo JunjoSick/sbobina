@@ -1,5 +1,6 @@
 package dev.junjo.eztranscribe.audio
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.media.MediaExtractor
@@ -10,30 +11,97 @@ import android.util.Log
 import dev.junjo.eztranscribe.share.SharedClip
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.InputStream
+import java.util.UUID
+
+/** Result of probing one shared URI, plus a session-local copy for `content://` shares. */
+data class ProbedClip(
+    val clip: SharedClip,
+    val stagedFile: File? = null,
+)
 
 /** Reads name, size, container and audio format off a shared clip without decoding it. */
 class ClipProbe(private val context: Context) {
 
-    suspend fun probe(uri: Uri, intentMime: String?): SharedClip = withContext(Dispatchers.IO) {
+    suspend fun probe(uri: Uri, intentMime: String?, stageDir: File? = null): ProbedClip = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val (name, querySize) = queryNameAndSize(uri)
-        val size = querySize ?: descriptorLength(uri)
-        val header = readHeader(uri)
-        val track = readAudioTrack(uri)
+        val declaredMime = runCatching { resolver.getType(uri) }.getOrNull() ?: intentMime
 
-        SharedClip(
-            uri = uri,
-            displayName = name,
-            declaredMime = runCatching { resolver.getType(uri) }.getOrNull() ?: intentMime,
-            container = header.bytes?.let(ContainerSniffer::sniff),
-            readError = header.error,
-            sizeBytes = size,
-            durationMs = track.info?.durationMs,
-            sampleRateHz = track.info?.sampleRateHz,
-            channelCount = track.info?.channelCount,
-            trackMime = track.info?.mime,
-            extractorError = track.error,
+        val staged = if (stageDir != null && uri.scheme == ContentResolver.SCHEME_CONTENT) {
+            stageContent(uri, stageDir)
+        } else {
+            null
+        }
+
+        val size: Long?
+        val header: HeaderResult
+        val trackUri: Uri
+        val stagedFile: File?
+        when (staged) {
+            is StageOutcome.Staged -> {
+                size = querySize ?: staged.sizeBytes
+                header = HeaderResult(bytes = staged.header)
+                trackUri = Uri.fromFile(staged.file)
+                stagedFile = staged.file
+            }
+            is StageOutcome.SourceFailed -> {
+                size = querySize ?: descriptorLength(uri)
+                header = HeaderResult(error = staged.error)
+                trackUri = uri
+                stagedFile = null
+            }
+            StageOutcome.CacheFailed, null -> {
+                size = querySize ?: descriptorLength(uri)
+                header = readHeader(uri)
+                trackUri = uri
+                stagedFile = null
+            }
+        }
+        val track = readAudioTrack(trackUri)
+
+        ProbedClip(
+            clip = SharedClip(
+                uri = uri,
+                displayName = name,
+                declaredMime = declaredMime,
+                container = header.bytes?.let(ContainerSniffer::sniff),
+                readError = header.error,
+                sizeBytes = size,
+                durationMs = track.info?.durationMs,
+                sampleRateHz = track.info?.sampleRateHz,
+                channelCount = track.info?.channelCount,
+                trackMime = track.info?.mime,
+                extractorError = track.error,
+            ),
+            stagedFile = stagedFile,
         )
+    }
+
+    /**
+     * Copies a `content://` share into app-private cache while the launching Activity still holds
+     * the sender's temporary URI read permission. If the user hits Back to return to WhatsApp for
+     * the next note, Android destroys the Activity and revokes that grant; decoding from the staged
+     * copy keeps earlier clips working for the rest of the session.
+     */
+    private fun stageContent(uri: Uri, stageDir: File): StageOutcome {
+        val stream = try {
+            context.contentResolver.openInputStream(uri)
+        } catch (e: Exception) {
+            Log.w(TAG, "could not open $uri", e)
+            return StageOutcome.SourceFailed(describe(e))
+        } ?: return StageOutcome.SourceFailed("the provider returned no stream")
+
+        val dest = File(stageDir, "${UUID.randomUUID()}.bin")
+        return stream.use { input ->
+            stageStream(input, dest).also { outcome ->
+                if (outcome is StageOutcome.CacheFailed) {
+                    Log.w(TAG, "could not cache $uri locally; reading from provider directly")
+                }
+            }
+        }
     }
 
     private fun queryNameAndSize(uri: Uri): Pair<String, Long?> {
@@ -117,12 +185,6 @@ class ClipProbe(private val context: Context) {
         }
     }
 
-    /** Exception messages are often null, and the class name alone is the useful part then. */
-    private fun describe(e: Exception): String {
-        val message = e.message?.takeIf { it.isNotBlank() }
-        return if (message == null) e.javaClass.simpleName else "${e.javaClass.simpleName}: $message"
-    }
-
     private class HeaderResult(
         val bytes: ByteArray? = null,
         val error: String? = null,
@@ -140,8 +202,92 @@ class ClipProbe(private val context: Context) {
         val error: String? = null,
     )
 
-    private companion object {
-        const val TAG = "ClipProbe"
+    internal sealed interface StageOutcome {
+        class Staged(val file: File, val sizeBytes: Long, val header: ByteArray) : StageOutcome
+        data class SourceFailed(val error: String) : StageOutcome
+        data object CacheFailed : StageOutcome
+    }
+
+    internal companion object {
+        private const val TAG = "ClipProbe"
+        private const val COPY_BUFFER_BYTES = 8 * 1024
+
+        /** Exception messages are often null, and the class name alone is the useful part then. */
+        internal fun describe(e: Exception): String {
+            val message = e.message?.takeIf { it.isNotBlank() }
+            return if (message == null) e.javaClass.simpleName else "${e.javaClass.simpleName}: $message"
+        }
+
+        /**
+         * Copies [input] to [dest], capturing the first [ContainerSniffer.HEADER_BYTES] bytes for
+         * container sniffing in the same pass. Source read failures and local cache write failures
+         * are kept separate so a full cache never hides a readable share.
+         */
+        internal fun stageStream(input: InputStream, dest: File): StageOutcome {
+            val out = try {
+                dest.parentFile?.mkdirs()
+                BufferedOutputStream(dest.outputStream())
+            } catch (_: Exception) {
+                dest.delete()
+                return StageOutcome.CacheFailed
+            }
+
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            val header = ByteArray(ContainerSniffer.HEADER_BYTES)
+            var headerLen = 0
+            var totalBytes = 0L
+
+            try {
+                while (true) {
+                    val read = try {
+                        input.read(buffer)
+                    } catch (e: Exception) {
+                        runCatching { out.close() }
+                        dest.delete()
+                        return StageOutcome.SourceFailed(describe(e))
+                    }
+                    if (read < 0) break
+                    if (read == 0) continue
+
+                    if (headerLen < header.size) {
+                        val take = minOf(read, header.size - headerLen)
+                        buffer.copyInto(header, destinationOffset = headerLen, startIndex = 0, endIndex = take)
+                        headerLen += take
+                    }
+                    totalBytes += read
+                    try {
+                        out.write(buffer, 0, read)
+                    } catch (_: Exception) {
+                        runCatching { out.close() }
+                        dest.delete()
+                        return StageOutcome.CacheFailed
+                    }
+                }
+                try {
+                    out.close()
+                } catch (_: Exception) {
+                    dest.delete()
+                    return StageOutcome.CacheFailed
+                }
+            } catch (t: Throwable) {
+                runCatching { out.close() }
+                dest.delete()
+                throw t
+            }
+
+            if (totalBytes == 0L) {
+                dest.delete()
+                return StageOutcome.SourceFailed("the file is empty")
+            }
+            return StageOutcome.Staged(dest, totalBytes, header.copyOf(headerLen))
+        }
+
+        /** Deletes staged cache folders from earlier runs without touching [keepSessionName]. */
+        internal fun pruneOtherSessions(sharedDir: File, keepSessionName: String) {
+            sharedDir.listFiles()?.forEach { entry ->
+                if (entry.name != keepSessionName) entry.deleteRecursively()
+            }
+        }
     }
 }
 

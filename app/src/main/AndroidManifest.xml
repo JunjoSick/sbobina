@@ -25,10 +25,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Transcribe">
 
+        <!-- Single task in Recents across launcher opens and back-to-back shares: WhatsApp and the
+             system sharesheet send ACTION_SEND with FLAG_ACTIVITY_NEW_DOCUMENT / MULTIPLE_TASK,
+             which otherwise creates a new Recents entry for every individually shared voice note. -->
         <activity
             android:name=".MainActivity"
+            android:documentLaunchMode="never"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.Transcribe">
 
             <intent-filter>
